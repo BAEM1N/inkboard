@@ -29,38 +29,37 @@ Rust로 작성되어 메모리 약 50MB, 대기 중 CPU 사용률이 거의 0%�
 오른쪽 아래에 작은 삼각형이 있는 버튼은 **마우스를 올리면 옆에 종류 선택 패널**이 열리고, **클릭하면 다음 종류로 바로 전환**됩니다.
 
 | 아이콘 | 이름 | 역할 |
-|---|---|---|
-| 👁 눈 | 보이기 | 판서 레이어 보이기 / 숨기기 (숨기면 아이콘이 주황색) |
-| ↖ 화살표 커서 | 커서 모드 | 판서는 그대로 두고 아래 프로그램을 클릭·조작 |
-| ✥ 네 방향 화살표 | 선택 | 그린 것을 잡아서 이동, 모서리 핸들로 크기 조절. 선택한 채로 색·굵기를 누르면 그 대상에 적용 |
-| ✏ 펜 ▸ | 펜 그룹 | **펜** / **형광펜**(반투명, 굵게) / **텍스트**(클릭한 곳에 글자 입력, Enter 줄바꿈, 바깥 클릭으로 확정) |
-| ╱ 선 ▸ | 선 그룹 | **직선** / **점선** / **화살표**. Shift를 누르면 수평·수직·45°로 고정 |
-| ▢ 사각형 ▸ | 도형 그룹 | **사각형** / **원**. Shift를 누르면 정사각형·정원 |
-| ● 점 ▸ | 굵기 | 5단계 (1.5 / 3 / 5 / 8 / 10). 텍스트는 16~48pt |
-| ▢ 보드 ▸ | 보드 | **투명** / **화이트보드** / **다크보드** 전환 |
-| ↶ | 되돌리기 | 마지막 작업 취소 |
-| ↷ | 다시 실행 | 취소한 작업 복구 |
-| 지우개 | 지우개 | 닿은 획을 통째로 지움. 펜 뒤쪽(지우개 끝)으로도 바로 지울 수 있음 |
-| 🗑 휴지통 | 전체 삭제 | 화면의 판서 모두 지우기 (되돌리기 가능) |
-| 📷 카메라 | 캡처 | 판서 모니터를 PNG로 저장 + 클립보드 복사. 오른쪽 아래에 3초간 썸네일 (클릭하면 이미지 열기) |
-| ■ 색상 8칸 | 색상 | 강의용으로 고른 부드러운 7색 + 자유 색상. **1~7번 칸 우클릭**: 그 칸의 색 바꾸기 |
-| 🌈 8번째 칸 | 자유 색상 | 클릭하면 패널 고정: 추천 16색, 색상·명도 선택판, 색상 띠, 스포이트(Windows 색 대화상자) |
-| ⋯ | 설정 | 아래 설정 메뉴 열기 |
+|:---:|---|---|
+| <img src="docs/icons/eye.svg" height="22" alt="eye"> | 보이기 | 판서 레이어 보이기 / 숨기기 (숨기면 <img src="docs/icons/eye-off.svg" height="22" alt="eye-off"> 주황색) |
+| <img src="docs/icons/cursor.svg" height="22" alt="cursor"> | 커서 모드 | 판서는 그대로 두고 아래 프로그램을 클릭·조작 |
+| <img src="docs/icons/move.svg" height="22" alt="move"> | 선택 | 그린 것을 잡아서 이동, 모서리 핸들로 크기 조절. 선택한 채로 색·굵기를 누르면 그 대상에 적용 |
+| <img src="docs/icons/pen.svg" height="22" alt="pen"> <img src="docs/icons/highlighter.svg" height="22" alt="highlighter"> <img src="docs/icons/type.svg" height="22" alt="type"> | 펜 그룹 | **펜** / **형광펜**(반투명, 굵게) / **텍스트**(클릭한 곳에 글자 입력, Enter 줄바꿈, 바깥 클릭으로 확정) |
+| <img src="docs/icons/line.svg" height="22" alt="line"> <img src="docs/icons/dashed.svg" height="22" alt="dashed"> <img src="docs/icons/arrow.svg" height="22" alt="arrow"> | 선 그룹 | **직선** / **점선** / **화살표**. Shift를 누르면 수평·수직·45°로 고정 |
+| <img src="docs/icons/square.svg" height="22" alt="square"> <img src="docs/icons/circle.svg" height="22" alt="circle"> | 도형 그룹 | **사각형** / **원**. Shift를 누르면 정사각형·정원 |
+| <img src="docs/icons/size.svg" height="22" alt="size"> | 굵기 | 5단계 (1.5 / 3 / 5 / 8 / 10). 텍스트는 16~48pt |
+| <img src="docs/icons/square-dashed.svg" height="22" alt="square-dashed"> <img src="docs/icons/board.svg" height="22" alt="board"> | 보드 | **투명** / **화이트보드** / **다크보드** 전환 |
+| <img src="docs/icons/undo.svg" height="22" alt="undo"> | 되돌리기 | 마지막 작업 취소 |
+| <img src="docs/icons/redo.svg" height="22" alt="redo"> | 다시 실행 | 취소한 작업 복구 |
+| <img src="docs/icons/eraser.svg" height="22" alt="eraser"> | 지우개 | 닿은 획을 통째로 지움. 펜 뒤쪽(지우개 끝)으로도 바로 지울 수 있음 |
+| <img src="docs/icons/trash.svg" height="22" alt="trash"> | 전체 삭제 | 화면의 판서 모두 지우기 (되돌리기 가능) |
+| <img src="docs/icons/camera.svg" height="22" alt="camera"> | 캡처 | 판서 모니터를 PNG로 저장 + 클립보드 복사. 오른쪽 아래에 3초간 썸네일 (클릭하면 이미지 열기) |
+| <img src="docs/icons/palette.svg" height="22" alt="palette"> | 색상 1~7 | 강의용으로 고른 부드러운 7색. **우클릭**하면 그 칸의 색 바꾸기 |
+| <img src="docs/icons/custom-color.svg" height="22" alt="custom-color"> | 자유 색상 | 클릭하면 패널 고정: 추천 16색, 색상·명도 선택판, 색상 띠, <img src="docs/icons/pipette.svg" height="22" alt="pipette"> Windows 색 대화상자 |
+| <img src="docs/icons/ellipsis.svg" height="22" alt="ellipsis"> | 설정 | 아래 설정 메뉴 열기 |
 
-## 설정 메뉴 (⋯)
+## 설정 메뉴
 
-클릭하면 패널이 열리고 고정됩니다. 같은 버튼을 다시 누르거나 판서 화면을 누르면 닫힙니다.
+<img src="docs/icons/ellipsis.svg" height="22" alt="ellipsis"> 를 클릭하면 패널이 열리고 고정됩니다. 같은 버튼을 다시 누르거나 판서 화면을 누르면 닫힙니다.
 
 | 아이콘 | 역할 |
-|---|---|
-| 🖥 모니터 (점 개수 = 번호) | 판서할 모니터 선택. 판서 레이어는 고른 모니터 한 대에만 뜸 |
-| 📁✏ 폴더 + 연필 | 캡처 저장 폴더 바꾸기 |
-| 📁 폴더 | 캡처 저장 폴더 열기 |
-| 글꼴 (A) | 텍스트 글꼴 선택 패널. 설치된 한글 글꼴을 미리보기로 보여 줌 (기본: Monoplex KR) |
-| 📄 문서 | **PDF 열기**: 내장 PDF 뷰어를 판서 중인 모니터에 띄움. 그 위에 바로 판서 가능 |
-| 80% ~ 130% | 툴바 크기 |
-| ⏻ 전원 | Inkboard 종료 |
-
+|:---:|---|
+| <img src="docs/icons/monitor-1.svg" height="22" alt="monitor-1"> | 판서할 모니터 선택 (화면 안 점 개수 = 모니터 번호). 판서 레이어는 고른 모니터 한 대에만 뜸 |
+| <img src="docs/icons/folder-pen.svg" height="22" alt="folder-pen"> | 캡처 저장 폴더 바꾸기 |
+| <img src="docs/icons/folder.svg" height="22" alt="folder"> | 캡처 저장 폴더 열기 |
+| <img src="docs/icons/font.svg" height="22" alt="font"> | 텍스트 글꼴 선택 패널. 설치된 한글 글꼴을 미리보기로 보여 줌 (기본: Monoplex KR) |
+| <img src="docs/icons/file-text.svg" height="22" alt="file-text"> | **PDF 열기**: 내장 PDF 뷰어를 판서 중인 모니터에 띄움. 그 위에 바로 판서 가능 |
+| `80%` ~ `130%` | 툴바 크기 |
+| <img src="docs/icons/power.svg" height="22" alt="power"> | Inkboard 종료 |
 ## 내장 PDF 뷰어
 
 설정(⋯) → 📄 문서 아이콘으로 PDF를 열면, Windows 내장 PDF 엔진을 쓰는 가벼운 뷰어가 판서 모니터에 최대화 창으로 뜹니다.
@@ -120,4 +119,4 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 1.0.0
 
 - 코드: [MIT](LICENSE)
 - [Monoplex KR](assets/fonts/LICENSE.md) 글꼴: SIL Open Font License 1.1
-- [Lucide](https://lucide.dev) 아이콘: ISC License
+- [Lucide](https://lucide.dev) 아이콘: ISC License (앱과 이 문서의 아이콘)
