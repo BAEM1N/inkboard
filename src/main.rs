@@ -22,6 +22,7 @@ mod toast;
 mod diag;
 mod select;
 mod tray;
+mod pdf;
 
 // ───────────────────────── 데이터 ─────────────────────────
 
@@ -1886,7 +1887,7 @@ fn capture_dir() -> std::path::PathBuf {
         .join("Pictures").join("Inkboard")
 }
 
-/// 설정 → PDF 열기: 별도 프로세스(Inkboard PDF)로 판서 모니터에 띄운다
+/// 설정 → PDF 열기: 내장 PDF 뷰어를 판서 모니터에 띄운다
 unsafe fn open_pdf(a: &mut App) {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 1024];
@@ -1903,12 +1904,13 @@ unsafe fn open_pdf(a: &mut App) {
     let path = String::from_utf16_lossy(&buf[..n]);
     let Ok(me) = std::env::current_exe() else { return };
     // 설치본은 "Inkboard PDF.exe", 개발 빌드는 inkboard-pdf.exe
-    let viewer = ["Inkboard PDF.exe", "inkboard-pdf.exe"].iter().map(|n| me.with_file_name(n)).find(|p| p.exists())
-        .unwrap_or_else(|| me.with_file_name("inkboard-pdf.exe"));
     let r = a.monitors[a.mon_idx];
     let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-    if std::process::Command::new(&viewer).arg(&path).arg("--at").arg(cx.to_string()).arg(cy.to_string()).spawn().is_err() {
-        a.flash("PDF 뷰어를 찾지 못했습니다");
+    // 내장 뷰어: 자기 자신을 --pdf 로 실행 (판서와 독립된 창)
+    let mut cmd = std::process::Command::new(&me);
+    cmd.arg("--pdf");
+    if cmd.arg(&path).arg("--at").arg(cx.to_string()).arg(cy.to_string()).spawn().is_err() {
+        a.flash("PDF 뷰어를 실행하지 못했습니다");
     }
 }
 
@@ -2004,7 +2006,14 @@ fn migrate_config() {
 }
 
 fn main() {
-    migrate_config();    unsafe {
+    migrate_config();
+    // Inkboard.exe --pdf [파일] : 내장 PDF 뷰어를 별도 창(프로세스)으로 실행
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|s| s == "--pdf").unwrap_or(false) {
+        pdf::run(args[1..].to_vec());
+        return;
+    }
+    unsafe {
         // 이미 실행 중이면 종료
         let mname = wide("Local\\InkboardSingleInstance");
         windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, mname.as_ptr());

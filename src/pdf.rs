@@ -1,11 +1,10 @@
-﻿//! Inkboard PDF — 강의용 가벼운 PDF 뷰어.
+﻿//! Inkboard 내장 PDF 뷰어 (Inkboard.exe --pdf 파일). 강의용 가벼운 뷰어.
 //! Windows 내장 PDF 엔진(Windows.Data.Pdf)으로 렌더링하므로 별도 DLL이 필요 없다.
 //!
 //! 조작: → ↓ PageDown Space 휠아래 = 다음 / ← ↑ PageUp Backspace 휠위 = 이전
 //!       Home/End = 처음/끝, 숫자 + Enter = 페이지 이동, F5/F11 = 전체화면, Esc = 전체화면 해제
 //!       Ctrl+O = 열기, 파일을 창에 끌어다 놓아도 열림
 
-#![windows_subsystem = "windows"]
 
 use std::ptr::{null, null_mut};
 use std::sync::{mpsc, Arc, Mutex};
@@ -285,7 +284,7 @@ fn update_title() {
     let u = ui();
     let name = std::path::Path::new(&u.path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     // 창 제목·작업 표시줄에는 PDF 파일 이름만
-    let t = if name.is_empty() { "Inkboard PDF".to_string() } else { name };
+    let t = if name.is_empty() { "Inkboard".to_string() } else { name };
     unsafe { SetWindowTextW(u.hwnd, wide(&t).as_ptr()); }
 }
 
@@ -501,14 +500,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 /// 예전 이름(Inkpen)의 설정 폴더를 새 이름으로 옮긴다
-fn migrate_config() {
+#[allow(dead_code)]
+pub fn migrate_config() {
     let base = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default());
     let (old, new) = (base.join("Inkpen"), base.join("Inkboard"));
     if old.exists() && !new.exists() { let _ = std::fs::rename(old, new); }
 }
 
-fn main() {
-    migrate_config();    unsafe {
+/// 뷰어 실행. args: [파일] [--at X Y]
+pub fn run(args: Vec<String>) {
+    unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst = GetModuleHandleW(null());
         let cls = wide("InkboardPdf");
@@ -523,7 +524,7 @@ fn main() {
             ..std::mem::zeroed()
         };
         RegisterClassExW(&wc);
-        let title = wide("Inkboard PDF");
+        let title = wide("Inkboard");
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800, null_mut(), null_mut(), hinst, null(),
@@ -543,14 +544,14 @@ fn main() {
         }));
         DragAcceptFiles(hwnd, 1);
         // 최대화된 창으로 시작 (F11: 전체화면)
-        let at = std::env::args().collect::<Vec<_>>().windows(3).find(|w| w[0] == "--at")
+        let at = args.windows(3).find(|w| w[0] == "--at")
             .and_then(|w| Some((w[1].parse::<i32>().ok()?, w[2].parse::<i32>().ok()?)));
         if let Some((x, y)) = at {
             SetWindowPos(hwnd, null_mut(), x - 640, y - 400, 1280, 800, SWP_NOZORDER);
         }
         ShowWindow(hwnd, SW_SHOWMAXIMIZED);
         // 인자: [파일] [--at X Y]  (--at: 그 좌표가 있는 모니터에 띄움, Inkboard에서 열 때 사용)
-        let args: Vec<String> = std::env::args().skip(1).collect();
+        
         let mut file = None;
         let mut i = 0;
         while i < args.len() {

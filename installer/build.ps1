@@ -6,20 +6,18 @@ $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 $env:Path += ";$env:USERPROFILE\.cargo\bin"
 
-cargo build --release --bin inkboard --bin inkboard-pdf
+cargo build --release --bin inkboard
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 $stage = Join-Path $root "dist\stage"
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "target\release\inkboard.exe" "$stage\Inkboard.exe"
-Copy-Item "target\release\inkboard-pdf.exe" "$stage\Inkboard PDF.exe"
 & "$PSScriptRoot\set-icon.ps1" "$stage\Inkboard.exe" "assets\inkboard.ico"
-& "$PSScriptRoot\set-icon.ps1" "$stage\Inkboard PDF.exe" "assets\inkboard_pdf.ico"
 
 # 오픈소스 라이선스 고지
 $lic = @"
-Inkboard / Inkboard PDF - 사용된 오픈소스
+Inkboard - 사용된 오픈소스
 
 1) Monoplex KR 글꼴 - SIL Open Font License 1.1
 $(Get-Content "assets\fonts\LICENSE.md" -Raw -Encoding utf8)
@@ -39,4 +37,7 @@ $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
 if (!(Test-Path $iscc)) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
 & $iscc "/DAppVersion=$Version" "$PSScriptRoot\inkboard.iss"
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
-Get-Item "dist\Inkboard_Setup_$Version.exe"
+# 포터블: exe 하나 (설치 없이 실행)
+$portable = "dist\Inkboard_Portable_$Version.exe"
+Copy-Item "$stage\Inkboard.exe" $portable -Force
+Get-Item "dist\Inkboard_Setup_$Version.exe", $portable
