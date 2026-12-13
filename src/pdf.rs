@@ -58,6 +58,7 @@ struct Ui {
     tx: mpsc::Sender<Req>,
     sh: Arc<Mutex<Shared>>,
     path: String,
+    doc_id: usize,
     cur: u32,
     count: u32,
     shown: Option<Arc<Page>>,
@@ -275,6 +276,8 @@ fn go(page: i64) {
     let p = page.clamp(0, u.count as i64 - 1) as u32;
     if p == u.cur { return; }
     u.cur = p;
+    u.shown = None;
+    unsafe { crate::pages::publish(u.hwnd, 0, 0, 0, 0); }
     u.osd_until = Instant::now() + Duration::from_millis(1200);
     unsafe { SetTimer(u.hwnd, 1, 1250, None); }
     request();
@@ -293,6 +296,8 @@ fn open_path(path: &str) {
     save_pos(&u.path, u.cur);
     let abs = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
     u.path = abs.clone();
+    u.doc_id = crate::pages::document(&abs);
+    unsafe { crate::pages::publish(u.hwnd, 0, 0, 0, 0); }
     u.count = 0;
     u.shown = None;
     u.cur = load_pos(&abs);
@@ -370,6 +375,7 @@ unsafe fn paint(hwnd: HWND) {
         let s = (cw as f32 / p.w as f32).min(ch as f32 / p.h as f32);
         let (dw, dh) = ((p.w as f32 * s) as i32, (p.h as f32 * s) as i32);
         let (x, y) = ((cw - dw) / 2, (ch - dh) / 2);
+        crate::pages::publish(hwnd, u.doc_id, u.cur, dw, dh);
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
         bi.bmiHeader.biWidth = p.w;
@@ -491,6 +497,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_DESTROY => {
+            crate::pages::publish(hwnd, 0, 0, 0, 0);
             save_pos(&u.path, u.cur);
             PostQuitMessage(0);
             0
@@ -538,7 +545,7 @@ pub fn run(args: Vec<String>) {
         let h = hwnd as isize;
         std::thread::spawn(move || worker(rx, sh2, h));
         UI = Box::into_raw(Box::new(Ui {
-            hwnd, tx, sh, path: String::new(), cur: 0, count: 0, shown: None, full: false,
+            hwnd, tx, sh, path: String::new(), doc_id: 0, cur: 0, count: 0, shown: None, full: false,
             saved_place: std::mem::zeroed(), osd_until: Instant::now(), digits: String::new(), wheel: 0,
             font: mk(14, 600), font_big: mk(13, 400),
         }));

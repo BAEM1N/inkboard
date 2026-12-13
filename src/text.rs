@@ -24,6 +24,12 @@ fn fonts() -> &'static mut Vec<(String, fontdue::Font)> {
         &mut *std::ptr::addr_of_mut!(FONTS)
     }
 }
+pub fn faces() -> Vec<String> { fonts().iter().map(|f| f.0.clone()).collect() }
+pub fn restore_face(name: &str) -> usize {
+    if let Some(i) = fonts().iter().position(|f| f.0 == name) { return i; }
+    resolve_font_file(name).and_then(|(path,i)| load_font_file(name, &path, i)).unwrap_or(0)
+}
+
 pub fn cur_font() -> usize { unsafe { CUR_FONT } }
 pub fn cur_face() -> String {
     // 이름만 필요할 때는 글꼴 파일을 읽지 않는다
@@ -179,7 +185,15 @@ pub fn measure(font: usize, text: &str, px: f32) -> (f32, f32) {
 pub fn draw_text(pm: &mut PixmapMut, s: &Shape, t: Transform) {
     let fl = fonts();
     if fl.is_empty() || s.pts.is_empty() { return; }
-    let f = &fl[s.font.min(fl.len() - 1)].1;
+    draw_with_font(pm, s, t, &fl[s.font.min(fl.len() - 1)].1);
+}
+
+pub fn copy_font(i: usize) -> Option<fontdue::Font> {
+    let fl = fonts();
+    fl.get(i).or_else(|| fl.first()).map(|(_, f)| f.clone())
+}
+
+pub fn draw_with_font(pm: &mut PixmapMut, s: &Shape, t: Transform, f: &fontdue::Font) {
     let px = s.width;
     let (ascent, lh) = line_metrics(f, px);
     let (ox, oy) = (s.pts[0].0 + t.tx, s.pts[0].1 + t.ty);

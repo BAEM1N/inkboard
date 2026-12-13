@@ -1,16 +1,15 @@
 ﻿# Inkboard 설치 파일 빌드
-# 사용: powershell -ExecutionPolicy Bypass -File installer\build.ps1 [-Version 1.0.0]
-param([string]$Version = "1.0.0")
+# 사용: powershell -ExecutionPolicy Bypass -File installer\build.ps1 [-Version 1.1.0]
+param([string]$Version = "1.1.0")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 $env:Path += ";$env:USERPROFILE\.cargo\bin"
 
-cargo build --release --bin inkboard
+cargo build --locked --release --bin inkboard
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 $stage = Join-Path $root "dist\stage"
-Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "target\release\inkboard.exe" "$stage\Inkboard.exe"
 & "$PSScriptRoot\set-icon.ps1" "$stage\Inkboard.exe" "assets\inkboard.ico"
@@ -29,7 +28,7 @@ Permission to use, copy, modify, and/or distribute this software for any purpose
 fee is hereby granted, provided that the above copyright notice and this permission notice appear
 in all copies.
 
-3) Rust 라이브러리 (MIT 또는 Apache-2.0): tiny-skia, resvg, usvg, png, fontdue, windows, windows-sys 등
+3) Rust 라이브러리 (MIT 또는 Apache-2.0): tiny-skia, resvg, usvg, png, gif, fontdue, windows, windows-sys, serde, serde_json 등
 "@
 Set-Content "$stage\THIRD_PARTY_LICENSES.txt" $lic -Encoding utf8
 

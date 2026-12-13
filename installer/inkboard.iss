@@ -3,7 +3,7 @@
 
 #define AppName "Inkboard"
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #define Stage "..\dist\stage"
 
@@ -11,6 +11,7 @@
 AppId={{8C1D5E2A-7B4F-4E21-9A3C-DD0CA1E70001}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=Inkboard
 DefaultDirName={autopf}\{#AppName}

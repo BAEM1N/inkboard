@@ -23,16 +23,23 @@ mod diag;
 mod select;
 mod tray;
 mod pdf;
+mod presenter;
+mod shortcuts;
+mod pages;
+mod tape;
+mod export;
+mod correct;
+mod lesson;
 
 // ───────────────────────── 데이터 ─────────────────────────
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 enum Tool { Cursor, Select, Pen, Highlighter, Text, Line, Dashed, Rect, Ellipse, Arrow, Eraser }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Board { Transparent, White, Dark }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Shape {
     tool: Tool,
     color: [u8; 3],
@@ -56,10 +63,16 @@ enum Act {
     Tool(Tool), Color(usize), Size(usize), Board(Board), Visible, Preset(usize), CustomPick,
     Undo, Redo, Capture, MonitorPick(usize), Clear, Close, OpenFolder,
     LineGroup, ShapeGroup, SizeBtn, ColorBtn, More, BoardGroup, PickFolder,
-    PenGroup, Sv, Hue, FontPick, FontReset, FontMenu, FontChoice(usize), OpenPdf, UiScale(usize),
+    PenGroup, Sv, Hue, FontPick, FontReset, FontMenu, FontChoice(usize), OpenPdf, Shortcuts, LessonMenu, Lesson(i32), Effect(i32), UiScale(usize),
 }
 
 struct App {
+    fx: presenter::Presenter,
+    keys: shortcuts::Keys,
+    pages: pages::Pages,
+    tape: tape::Tape,
+    export: Option<export::Job>,
+    lesson: lesson::Lesson,
     overlay: HWND,
     toolbar: HWND,
     monitors: Vec<RECT>,
@@ -140,11 +153,15 @@ fn stroke_style(w: f32) -> Stroke {
 }
 
 fn draw_shape(pm: &mut PixmapMut, s: &Shape, t: Transform) {
+    draw_alpha(pm, s, t, 255);
+}
+
+fn draw_alpha(pm: &mut PixmapMut, s: &Shape, t: Transform, alpha: u8) {
     if s.tool == Tool::Text { text::draw_text(pm, s, t); return; }
     let mut paint = Paint::default();
     paint.anti_alias = true;
     // 형광펜은 반투명
-    paint.set_color(bgra(s.color, if s.tool == Tool::Highlighter { 96 } else { 255 }));
+    paint.set_color(bgra(s.color, if s.tool == Tool::Highlighter { 96 } else { alpha }));
     let st = stroke_style(s.width);
     let p = &s.pts;
     if p.is_empty() { return; }
@@ -232,17 +249,19 @@ impl App {
     fn rebuild_base(&mut self) {
         self.base.fill(bg_color(self.board));
         let mut pm = self.base.as_mut();
-        for s in &self.shapes { draw_shape(&mut pm, s, Transform::identity()); }
+        for s in self.tape.visible(&self.shapes) { draw_shape(&mut pm, s, Transform::identity()); }
     }
 
     /// 캐시 + 그리는 중인 도형을 화면에 올린다.
     fn present(&mut self) {
         if self.bits.is_null() { return; }
+        if !self.drawing { self.tape.commit(&self.shapes); }
         self.last_bounds = None;
         let len = (self.w * self.h * 4) as usize;
         let buf = unsafe { std::slice::from_raw_parts_mut(self.bits, len) };
         buf.copy_from_slice(self.base.data());
         let mut pm = PixmapMut::from_bytes(buf, self.w as u32, self.h as u32).unwrap();
+        self.lesson.draw(&mut pm, Transform::identity());
         if let Some(s) = &self.current { draw_shape(&mut pm, s, Transform::identity()); }
         select::draw_overlay(self, &mut pm, Transform::identity());
         if let (Tool::Eraser, Some(e)) = (self.tool, self.eraser_pos) {
@@ -313,6 +332,7 @@ impl App {
         let t = Transform::from_translate(-x0 as f32, -y0 as f32);
         {
             let mut pm = tmp.as_mut();
+            self.lesson.draw(&mut pm, t);
             if let Some(s) = &self.current { draw_shape(&mut pm, s, t); }
             select::draw_overlay(self, &mut pm, t);
             if let (Tool::Eraser, Some(e)) = (self.tool, self.eraser_pos) {
@@ -353,6 +373,7 @@ impl App {
 
     /// 선택된 모니터 크기에 맞게 오버레이와 버퍼를 다시 만든다.
     fn setup_monitor(&mut self) {
+        unsafe { presenter::command(self, 22); }
         let r = self.monitors[self.mon_idx];
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         unsafe {
@@ -379,7 +400,14 @@ impl App {
         self.redraw_all();
     }
 
+    fn edited(&mut self) {
+        if self.tape.playing.is_some() { self.tape.stop(); self.rebuild_base(); }
+        self.tape.pending = self.tape.recording.is_some();
+        if self.pages.view.is_some() { self.pages.dirty = Some(std::time::Instant::now()); }
+    }
+
     fn snapshot(&mut self) {
+        self.edited();
         self.undo.push(self.shapes.clone());
         if self.undo.len() > 200 { self.undo.remove(0); }
         self.redo.clear();
@@ -388,6 +416,7 @@ impl App {
     fn do_undo(&mut self) {
         select::clear();
         if let Some(prev) = self.undo.pop() {
+            self.edited();
             self.redo.push(std::mem::replace(&mut self.shapes, prev));
             self.redraw_all();
         }
@@ -396,12 +425,14 @@ impl App {
     fn do_redo(&mut self) {
         select::clear();
         if let Some(next) = self.redo.pop() {
+            self.edited();
             self.undo.push(std::mem::replace(&mut self.shapes, next));
             self.redraw_all();
         }
     }
 
     fn clear_all(&mut self) {
+        if !self.lesson.fading.is_empty() { self.lesson.fading.clear(); self.present(); }
         if self.shapes.is_empty() { return; }
         select::clear();
         self.snapshot();
@@ -428,7 +459,7 @@ impl App {
         self.visible = v;
         unsafe {
             ShowWindow(self.overlay, if v { SW_SHOWNOACTIVATE } else { SW_HIDE });
-            if v { SetWindowPos(self.toolbar, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            if v { self.fx.raise(); self.lesson.raise(); SetWindowPos(self.toolbar, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
         }
         if v { self.present(); }
         self.refresh_toolbar();
@@ -553,72 +584,6 @@ fn primary_index(mons: &[RECT]) -> usize {
     mons.iter().position(|r| r.left == 0 && r.top == 0).unwrap_or(0)
 }
 
-fn capture(app: &mut App) {
-    let r = app.monitors[app.mon_idx];
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    unsafe {
-        ShowWindow(app.toolbar, SW_HIDE);
-        close_fly(app);
-        toast::hide(app);
-        Sleep(150); // DWM이 툴바 없는 프레임을 그릴 시간
-        let sdc = GetDC(null_mut());
-        let mdc = CreateCompatibleDC(sdc);
-        let hbm = CreateCompatibleBitmap(sdc, w, h);
-        let old = SelectObject(mdc, hbm);
-        BitBlt(mdc, 0, 0, w, h, sdc, r.left, r.top, SRCCOPY | CAPTUREBLT);
-        SelectObject(mdc, old);
-        let mut bmi: BITMAPINFO = std::mem::zeroed();
-        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        GetDIBits(mdc, hbm, 0, h as u32, px.as_mut_ptr() as _, &mut bmi, DIB_RGB_COLORS);
-        DeleteObject(hbm);
-        DeleteDC(mdc);
-        ReleaseDC(null_mut(), sdc);
-        if !tray::toolbar_hidden() { ShowWindow(app.toolbar, SW_SHOWNOACTIVATE); }
-    }
-    for c in px.chunks_exact_mut(4) { c[3] = 255; }
-
-    let clip_ok = copy_to_clipboard(app.toolbar, &px, w, h);
-    let card = toast::make_card(&px, w, h, tb_scale(app.toolbar));
-
-    // BGRA → RGBA 후 PNG 저장
-    let mut rgba = px;
-    for c in rgba.chunks_exact_mut(4) { c.swap(0, 2); }
-    let dir = capture_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
-    unsafe { GetLocalTime(&mut t); }
-    // 파일 이름: 2026-12-07 000643.png. 같은 초에 또 찍으면 (2), (3)…
-    let stem = format!("{:04}-{:02}-{:02} {:02}{:02}{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    let mut path = dir.join(format!("{stem}.png"));
-    let mut n = 2;
-    while path.exists() { path = dir.join(format!("{stem} ({n}).png")); n += 1; }
-    let saved = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let f = std::io::BufWriter::new(std::fs::File::create(&path)?);
-        let mut enc = png::Encoder::new(f, w as u32, h as u32);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.set_compression(png::Compression::Fast);
-        enc.write_header()?.write_image_data(&rgba)?;
-        Ok(())
-    })();
-    let msg = match (saved.is_ok(), clip_ok) {
-        (true, true) => "캡처 저장 + 클립보드 복사".to_string(),
-        (true, false) => "캡처 저장됨".to_string(),
-        _ => "캡처 저장 실패".to_string(),
-    };
-    if saved.is_ok() {
-        if let Some(card) = card { unsafe { toast::show(app, card, path.clone()); } }
-    }
-    app.flash(&msg);
-}
-
 fn copy_to_clipboard(owner: HWND, bgra: &[u8], w: i32, h: i32) -> bool {
     unsafe {
         let hdr = std::mem::size_of::<BITMAPINFOHEADER>();
@@ -741,6 +706,8 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_LBUTTONDOWN => {
             if a.sub_pt.is_none() && from_touch() { return 0; }
+            pages::sync(a);
+            if a.tape.playing.is_some() { a.tape.stop(); a.redraw_all(); }
             let from_pen = a.sub_pt.is_some();
             if FLY_PINNED { close_fly(a); }
             let p = a.sub_pt.take().unwrap_or((lo(lp), hi(lp)));
@@ -838,8 +805,15 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
                 a.current = None;
                 diag::log("   chatter click dropped");
             }
-            if let Some(s) = a.current.take() {
+            if let Some(mut s) = a.current.take() {
                 diag::stroke_end(s.pts.len());
+                if s.tool == Tool::Pen && a.lesson.fade {
+                    a.lesson.fading.push((std::time::Instant::now(), s));
+                    SetTimer(a.toolbar, lesson::FAST, 32, None);
+                    a.present();
+                    return 0;
+                }
+                if s.tool == Tool::Pen && a.lesson.correct { correct::apply(&mut s); }
                 a.snapshot();
                 draw_shape(&mut a.base.as_mut(), &s, Transform::identity());
                 a.shapes.push(std::rc::Rc::new(s));
@@ -894,30 +868,44 @@ fn filter_end() -> ((f32, f32), bool) { unsafe { let r = (F_RAW, F_PEND.is_some(
 // ───────────────────────── 단축키 ─────────────────────────
 
 /// Ctrl+Alt+Shift + 키 (일반 프로그램 단축키와 겹치지 않도록)
-const HOTKEYS: [(i32, u16, &str); 16] = [
-    (1, b'C' as u16, "C 캡처"),
-    (2, b'D' as u16, "D 펜/커서"),
-    (3, b'V' as u16, "V 보기"), // H는 다른 프로그램이 사용 중
-    (4, b'Z' as u16, "Z 되돌리기"),
-    (5, b'Y' as u16, "Y 다시실행"),
-    (6, b'P' as u16, "P 펜"),
-    (7, b'E' as u16, "E 지우개"),
-    (8, b'L' as u16, "L 선"),
-    (9, b'R' as u16, "R 도형"),
-    (10, b'X' as u16, "X 전체삭제"),
-    (11, b'B' as u16, "B 보드"),
-    (12, 0xDD, "] 굵게"),
-    (13, 0xDB, "[ 가늘게"),
-    (14, 0xBE, ". 다음 색"),
-    (15, 0xBC, ", 이전 색"),
-    (16, b'T' as u16, "T 툴바 숨기기"),
+const HOTKEYS: [(i32, u16, &str); 30] = [
+    (1, b'C' as u16, "캡처"),
+    (2, b'D' as u16, "펜/커서"),
+    (3, b'V' as u16, "보기"), // H는 다른 프로그램이 사용 중
+    (4, b'Z' as u16, "되돌리기"),
+    (5, b'Y' as u16, "다시실행"),
+    (6, b'P' as u16, "펜"),
+    (7, b'E' as u16, "지우개"),
+    (8, b'L' as u16, "선"),
+    (9, b'R' as u16, "도형"),
+    (10, b'X' as u16, "전체삭제"),
+    (11, b'B' as u16, "보드"),
+    (12, 0xDD, "굵게"),
+    (13, 0xDB, "가늘게"),
+    (14, 0xBE, "다음 색"),
+    (15, 0xBC, "이전 색"),
+    (16, b'T' as u16, "툴바 숨기기"),
+    (17, b'S' as u16, "스포트라이트"),
+    (18, b'M' as u16, "돋보기"),
+    (19, b'F' as u16, "화면 확대"),
+    (20, 0xBD, "배율 또는 반경 줄이기"),
+    (21, 0xBB, "배율 또는 반경 늘리기"),
+    (22, b'Q' as u16, "효과 끄기"),
+    (23, b'I' as u16, "사라지는 펜"),
+    (24, b'J' as u16, "레이저 포인터"),
+    (25, b'A' as u16, "도형 보정"),
+    (26, b'K' as u16, "KST 시계"),
+    (27, b'U' as u16, "타이머 표시"),
+    (28, b'G' as u16, "타이머 시작 / 정지"),
+    (29, b'N' as u16, "판서 녹화"),
+    (30, b'O' as u16, "판서 재생"),
 ];
 
 fn handle_hotkey(id: i32) {
     let a = app();
     unsafe {
         match id {
-            1 => capture(a),
+            1 => export::capture(a),
             2 => a.set_tool(if a.tool == Tool::Cursor { Tool::Pen } else { Tool::Cursor }),
             3 => { let v = !a.visible; a.set_visible(v) }
             4 => a.do_undo(),
@@ -933,6 +921,11 @@ fn handle_hotkey(id: i32) {
             14 => { a.color = (a.color + 1) % 8; pen_if_idle(a); }
             15 => { a.color = (a.color + 7) % 8; pen_if_idle(a); }
             16 => tray::toggle(a),
+            17..=22 => {
+                if id == 22 && a.lesson.laser { lesson::command(a, 24); }
+                presenter::command(a, id);
+            }
+            23..=30 => lesson::command(a, id),
             _ => {}
         }
     }
@@ -952,7 +945,7 @@ const SW: f32 = 19.0;  // 툴바 색상 칸
 const PICK_W: f32 = 128.0; // 컬러피커 폭
 
 #[derive(Clone, Copy, PartialEq)]
-enum Fly { Pen, Line, Shape, Size, Color, Board, More, Font }
+enum Fly { Lesson, Pen, Line, Shape, Size, Color, Board, More, Font }
 
 #[derive(Clone, Copy, PartialEq)]
 enum It { Sep, Btn(Act), Preview }
@@ -972,7 +965,18 @@ fn load_ui_scale() {
     }
 }
 
-fn tb_scale(hwnd: HWND) -> f32 { unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 * UI_SCALES[UI_SCALE] } }
+fn tb_scale(hwnd: HWND) -> f32 {
+    unsafe {
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0 * UI_SCALES[UI_SCALE];
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return scale;
+        }
+        let height = info.rcMonitor.bottom - info.rcMonitor.top;
+        scale.min((height - 1).max(1) as f32 / tb_items().1)
+    }
+}
 
 unsafe fn set_ui_scale(a: &mut App, i: usize) {
     if i == UI_SCALE { return; }
@@ -1018,7 +1022,7 @@ fn tb_items() -> (Vec<Item>, f32) {
     let bx = M + (PW - TBW) / 2.0;
     let mut y = M + 3.0;
     let groups: [&[Act]; 5] = [
-        &[Act::Visible],
+        &[Act::Visible, Act::Effect(17), Act::Effect(18)],
         &[Act::Tool(Tool::Cursor), Act::Tool(Tool::Select), Act::PenGroup, Act::LineGroup, Act::ShapeGroup, Act::SizeBtn],
         &[Act::BoardGroup, Act::Undo, Act::Redo, Act::Tool(Tool::Eraser), Act::Clear, Act::Capture],
         &[Act::ColorBtn],
@@ -1061,6 +1065,7 @@ fn scale_items(v: Vec<Item>, s: f32) -> Vec<Item> {
 fn fly_items(f: Fly, a: &App) -> (Vec<Item>, f32, f32) {
     let b = |act: Act| (It::Btn(act), BS, BS);
     let rows: Vec<Vec<(It, f32, f32)>> = match f {
+        Fly::Lesson => lesson::rows(),
         Fly::Pen => vec![[Tool::Pen, Tool::Highlighter, Tool::Text].iter().map(|t| b(Act::Tool(*t))).collect()],
         Fly::Line => vec![[Tool::Line, Tool::Dashed, Tool::Arrow].iter().map(|t| b(Act::Tool(*t))).collect()],
         Fly::Shape => vec![[Tool::Rect, Tool::Ellipse].iter().map(|t| b(Act::Tool(*t))).collect()],
@@ -1084,9 +1089,11 @@ fn fly_items(f: Fly, a: &App) -> (Vec<Item>, f32, f32) {
         Fly::More => vec![
             (0..a.monitors.len()).map(|i| b(Act::MonitorPick(i))).collect(),
             vec![b(Act::PickFolder), b(Act::OpenFolder)],
-            vec![b(Act::FontMenu), b(Act::OpenPdf)],
+            vec![b(Act::FontMenu), b(Act::OpenPdf), (It::Btn(Act::Shortcuts), 112.0, BS)],
+            vec![(It::Btn(Act::Effect(19)), 234.0, BS)],
+            vec![b(Act::Effect(20)), (It::Btn(Act::Effect(0)), 54.0, BS), b(Act::Effect(21)), (It::Btn(Act::Effect(22)), 96.0, BS)],
             (0..UI_SCALES.len()).map(|i| (It::Btn(Act::UiScale(i)), 38.0, 28.0)).collect(),
-            vec![b(Act::Close)],
+            vec![(It::Btn(Act::LessonMenu), 190.0, BS), b(Act::Close)],
         ],
     };
     let p = 6.0;
@@ -1094,7 +1101,7 @@ fn fly_items(f: Fly, a: &App) -> (Vec<Item>, f32, f32) {
     let mut y = M + p;
     let mut maxw: f32 = 0.0;
     for (ri, row) in rows.iter().enumerate() {
-        let sep = (ri > 0 && f == Fly::More) || (ri == 4 && f == Fly::Color) || (f == Fly::Font && ri + 1 == rows.len());
+        let sep = (ri > 0 && matches!(f, Fly::More | Fly::Lesson)) || (ri == 4 && f == Fly::Color) || (f == Fly::Font && ri + 1 == rows.len());
         if sep {
             v.push((M + p, y + 3.0, 0.0, 1.0, It::Sep));
             y += 7.0;
@@ -1184,6 +1191,8 @@ fn lucide(name: &str) -> &'static str {
         "arrow" => r#"<path d="M7 7h10v10"/><path d="M7 17 17 7"/>"#,
         "eraser" => r#"<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>"#,
         "eye" => r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#,
+        "scan" => r#"<path d="M4 7V6a2 2 0 0 1 2-2h1m10 0h1a2 2 0 0 1 2 2v1m0 10v1a2 2 0 0 1-2 2h-1m-10 0H6a2 2 0 0 1-2-2v-1"/><circle cx="12" cy="12" r="4"/>"#,
+        "zoom-in" => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35M11 8v6M8 11h6"/>"#,
         "eye-off" => r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>"#,
         "undo" => r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>"#,
         "redo" => r#"<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>"#,
@@ -1390,6 +1399,8 @@ fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, hove
         Act::ShapeGroup => is_shape(a.tool),
         Act::Size(i) => a.size == i,
         Act::Board(b) => a.board == b,
+        Act::Lesson(id) => lesson::label(a, id).1,
+        Act::Effect(id) => a.fx.active(id),
         Act::MonitorPick(i) => a.mon_idx == i,
         _ => false,
     };
@@ -1456,6 +1467,16 @@ fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, hove
         Act::OpenFolder => icon(pm, lucide("folder"), &color, cx, cy, isz),
         Act::PickFolder => icon(pm, lucide("folder-pen"), &color, cx, cy, isz),
         Act::FontMenu => icon(pm, lucide("font"), &color, cx, cy, isz),
+        Act::LessonMenu | Act::Lesson(_) => {
+            let label = if let Act::Lesson(id) = act { lesson::label(a, id).0 } else { "강의 도구 · 시계 · 녹화".into() };
+            text::draw_str_center(pm, &label, cx, cy, 13.0 * s, [245,245,245]);
+        }
+        Act::Effect(17) => icon(pm, lucide("scan"), &color, cx, cy, isz),
+        Act::Effect(18) => icon(pm, lucide("zoom-in"), &color, cx, cy, isz),
+        Act::Shortcuts | Act::Effect(_) => {
+            let label = if let Act::Effect(id) = act { a.fx.label(id) } else { "단축키 설정".into() };
+            text::draw_str_center(pm, &label, cx, cy, 13.0 * s, [245, 245, 245]);
+        }
         Act::OpenPdf => icon(pm, lucide("file-text"), &color, cx, cy, isz),
         Act::FontReset => icon(pm, lucide("reset"), &color, cx, cy, isz),
         Act::More => icon(pm, lucide("ellipsis"), &color, cx, cy, isz),
@@ -1711,11 +1732,23 @@ unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             }
             0
         }
+        WM_TIMER if wp == lesson::TICK => { export::finish(a, false); pages::sync(a); lesson::hud(a); 0 }
+        WM_TIMER if wp == lesson::FAST => { lesson::fast(a); 0 }
+        WM_TIMER if wp == presenter::TIMER => { presenter::command(a, 0); 0 }
         WM_TIMER if wp == tray::TIMER_TOP => { tray::keep_top(a); 0 }
         WM_TIMER => { KillTimer(hwnd, wp); a.status.clear(); a.refresh_toolbar(); 0 }
         WM_DPICHANGED => { a.refresh_toolbar(); 0 }
         WM_HOTKEY => { handle_hotkey(wp as i32); 0 }
         WM_DESTROY => {
+            text::commit_text(a);
+            if a.drawing && a.tool == Tool::Select { select::up(a); }
+            export::finish(a, true);
+            a.tape.commit(&a.shapes);
+            a.tape.stop();
+            pages::flush(a);
+            DestroyWindow(a.lesson.hud);
+            DestroyWindow(a.lesson.pointer);
+            a.fx.destroy();
             tray::remove(hwnd);
             for (id, _, _) in HOTKEYS { UnregisterHotKey(hwnd, id); }
             PostQuitMessage(0);
@@ -1776,6 +1809,20 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     Act::OpenFolder => { close_fly(a); open_capture_folder(); }
                     Act::FontPick => text::pick_font(a),
                     Act::FontReset => text::reset_font(a),
+                    Act::Shortcuts => { close_fly(a); presenter::command(a, 22); shortcuts::open(a); return 0; }
+                    Act::LessonMenu | Act::Lesson(45) => {
+                        let target = if act == Act::LessonMenu { Fly::Lesson } else { Fly::More };
+                        let s = tb_scale(a.toolbar);
+                        if let Some((_, y, _, h)) = item_rect(&tb_items().0, Act::More) {
+                            close_fly(a);
+                            open_fly(a, target, y*s, h*s, false);
+                            FLY_PINNED = true;
+                        }
+                        return 0;
+                    }
+                    Act::Lesson(id) => { lesson::command(a, id); return 0; }
+                    Act::Effect(0) => return 0,
+                    Act::Effect(id) => { handle_hotkey(id); return 0; }
                     Act::OpenPdf => { close_fly(a); open_pdf(a); return 0; }
                     Act::UiScale(i) => { set_ui_scale(a, i); return 0; }
                     Act::FontChoice(i) => { text::choose(a, i); render_flyout(); return 0; }
@@ -1862,7 +1909,8 @@ unsafe fn toolbar_click(a: &mut App, act: Act, by: f32, bh: f32) {
                 Act::Visible => { let v = !a.visible; a.set_visible(v) }
                 Act::Undo => a.do_undo(),
                 Act::Redo => a.do_redo(),
-                Act::Capture => capture(a),
+                Act::Effect(id @ (17 | 18)) => presenter::command(a, id),
+                Act::Capture => export::capture(a),
                 Act::Clear => a.clear_all(),
                 _ => {}
             }
@@ -2082,6 +2130,8 @@ fn main() {
         load_ui_scale();
         let mem_dc = CreateCompatibleDC(null_mut());
         let boxed = Box::new(App {
+            pages: pages::Pages::default(), tape: tape::Tape::default(), export: None, lesson: lesson::Lesson::new(),
+            fx: presenter::Presenter::default(), keys: shortcuts::Keys::load(),
             overlay, toolbar, monitors, mon_idx,
             mem_dc, dib: null_mut(), old_bmp: null_mut(), bits: null_mut(), w: 1, h: 1,
             base: Pixmap::new(1, 1).unwrap(),
@@ -2107,13 +2157,8 @@ fn main() {
         tray::add(toolbar);
         a.present();
 
-        let mut failed = vec![];
-        for (id, vk, name) in HOTKEYS {
-            if RegisterHotKey(toolbar, id, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, vk as u32) == 0 {
-                failed.push(name);
-            }
-        }
-        if !failed.is_empty() { let m = wide(&format!("다음 단축키를 등록하지 못했습니다(다른 프로그램이 사용 중): Ctrl+Alt+Shift + {}", failed.join(", "))); MessageBoxW(null_mut(), m.as_ptr(), title.as_ptr(), MB_ICONWARNING); }
+        SetTimer(toolbar, lesson::TICK, 100, None);
+        shortcuts::register(a);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

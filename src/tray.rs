@@ -85,6 +85,8 @@ pub unsafe fn keep_top(a: &App) {
     if HIDDEN { return; }
     let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     if a.visible { SetWindowPos(a.overlay, HWND_TOPMOST, 0, 0, 0, 0, f); }
+    a.fx.raise();
+    a.lesson.raise();
     SetWindowPos(a.toolbar, HWND_TOPMOST, 0, 0, 0, 0, f);
     if a.fly.is_some() { SetWindowPos(a.flyout, HWND_TOPMOST, 0, 0, 0, 0, f); }
     if a.toast_pix.is_some() { SetWindowPos(a.toast, HWND_TOPMOST, 0, 0, 0, 0, f); }
