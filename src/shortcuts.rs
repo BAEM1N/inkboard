@@ -23,8 +23,8 @@ fn decode(s: &str) -> Bindings {
     for line in s.lines() {
         if let Some((id, k)) = line.split_once('=') {
             if let (Ok(i), Ok(key)) = (id.parse::<usize>(), k.parse::<u16>()) {
-                if (1..=v.len()).contains(&i) && valid(key) {
-                    v[i - 1] = key;
+                if let Some(idx) = HOTKEYS.iter().position(|h| h.0 as usize == i && valid(key)) {
+                    v[idx] = key;
                 }
             }
         }
@@ -34,10 +34,13 @@ fn decode(s: &str) -> Bindings {
 fn encode(v: &Bindings) -> String {
     v.iter()
         .enumerate()
-        .map(|(i, k)| format!("{}={}\n", i + 1, k))
+        .map(|(i, k)| format!("{}={}\n", HOTKEYS[i].0, k))
         .collect()
 }
 impl Keys {
+    pub fn conflicts(&self) -> usize {
+        self.failed.iter().filter(|&&v| v).count()
+    }
     pub fn load() -> Self {
         Self {
             values: decode(&std::fs::read_to_string(path()).unwrap_or_default()),
@@ -333,6 +336,10 @@ mod tests {
     use super::*;
     #[test]
     fn config_roundtrip() {
+        let legacy = decode("23=0\n24=0\n25=0\n31=0");
+        assert_eq!(legacy[22], 0);
+        assert_eq!(legacy[28], 0);
+        assert_eq!(legacy[24], defaults()[24]);
         let mut v = defaults();
         v[0] = 0;
         v[3] = 0x241;
@@ -346,7 +353,7 @@ mod tests {
         assert_eq!(modifiers(0x241), MOD_CONTROL);
         assert!(valid(0x70) && valid(0) && !valid(0x41) && !valid(0x77b));
         for (i, &(id, _, _)) in HOTKEYS.iter().enumerate() {
-            assert_eq!(i + 1, id as usize);
+            assert!(i == 0 || id > HOTKEYS[i - 1].0);
             assert!(valid(defaults()[i]));
         }
     }

@@ -1,4 +1,4 @@
-//! Record edits as changes to the ordered stroke list. Playback never edits live ink.
+//! Keep only live ink references and completion times. Materialize frames on demand.
 use crate::*;
 use std::{
     rc::Rc,
@@ -15,13 +15,11 @@ pub struct Edit {
 pub struct Boundary {
     start: Instant,
     captured: Instant,
-    count: usize,
-    baseline: Ink,
 }
 #[derive(Default)]
 pub struct Tape {
     edits: Vec<Edit>,
-    previous: Ink,
+    live: Vec<(Rc<Shape>, Option<Instant>)>,
     pub recording: Option<Instant>,
     pub playing: Option<Instant>,
     pub pending: bool,
@@ -32,110 +30,112 @@ fn file() -> std::path::PathBuf {
     config_path().with_file_name("last-recording.json")
 }
 impl Tape {
-    // Encoding may take longer than the next stroke. Keep the old segment
-    // until both files are durable, then rebase edits made during encoding.
-    pub fn checkpoint(&mut self, ink: &Ink) -> (Vec<Edit>, Boundary) {
+    fn segment(&self) -> Vec<Edit> {
+        let start = self.recording.unwrap();
+        let mut edits = vec![Edit {
+            ms: 0,
+            at: 0,
+            remove: 0,
+            insert: vec![],
+        }];
+        for (i, (stroke, when)) in self.live.iter().enumerate() {
+            // Layer order must match the PNG even when an earlier stroke was edited.
+            let ms = when.map_or(0, |t| t.saturating_duration_since(start).as_millis() as u64);
+            if when.is_none() && edits.len() == 1 {
+                edits[0].insert.push((**stroke).clone());
+            } else {
+                let ms = ms.max(edits.last().unwrap().ms + 1);
+                edits.push(Edit {
+                    ms,
+                    at: i,
+                    remove: 0,
+                    insert: vec![(**stroke).clone()],
+                });
+            }
+        }
+        edits
+    }
+    pub fn checkpoint(&mut self, ink: &[Rc<Shape>]) -> (Vec<Edit>, Boundary) {
         self.commit(ink);
-        let start = self.recording.expect("capture during recording");
-        (
-            self.edits.clone(),
-            Boundary {
-                start,
-                captured: Instant::now(),
-                count: self.edits.len(),
-                baseline: ink.clone(),
-            },
-        )
+        let boundary = Boundary {
+            start: self.recording.unwrap(),
+            captured: Instant::now(),
+        };
+        (self.segment(), boundary)
     }
     pub fn accept(&mut self, b: Boundary) {
         if self.recording != Some(b.start) {
             return;
         }
-        let offset = b.captured.duration_since(b.start).as_millis() as u64;
-        self.edits.drain(..b.count);
-        for edit in &mut self.edits {
-            edit.ms = edit.ms.saturating_sub(offset);
+        for (_, time) in &mut self.live {
+            if time.is_some_and(|t| t <= b.captured) {
+                *time = None;
+            }
         }
-        self.edits.insert(
-            0,
-            Edit {
-                ms: 0,
-                at: 0,
-                remove: 0,
-                insert: b.baseline.iter().map(|s| (**s).clone()).collect(),
-            },
-        );
         self.recording = Some(b.captured);
     }
+    pub fn cancel_playback(&mut self) {
+        self.playing = None;
+        self.frame.clear();
+        self.edits.clear();
+    }
     pub fn stop(&mut self) {
-        if self.recording.take().is_some() {
-            self.previous.clear();
-            if pages::write(&file(), &self.edits).is_err() {
+        self.cancel_playback();
+        if self.recording.is_some() {
+            if pages::write(&file(), &self.segment()).is_err() {
                 unsafe {
                     MessageBoxW(
                         null_mut(),
-                        wide("녹화를 저장할 수 없습니다. 현재 세션에서 재생할 수 있습니다.")
-                            .as_ptr(),
+                        wide("최근 판서 재생 기록을 저장하지 못했습니다.").as_ptr(),
                         wide("Inkboard").as_ptr(),
                         MB_ICONWARNING,
                     );
                 }
             }
         }
-        self.playing = None;
+        self.recording = None;
         self.pending = false;
-        self.frame.clear();
+        self.live = vec![];
     }
-    pub fn start(&mut self, ink: &Ink) {
-        self.stop();
-        self.edits.clear();
+    pub fn start(&mut self, ink: &[Rc<Shape>]) {
+        self.cancel_playback();
+        self.pending = false;
         self.recording = Some(Instant::now());
-        self.edits.push(Edit {
-            ms: 0,
-            at: 0,
-            remove: 0,
-            insert: ink.iter().map(|s| (**s).clone()).collect(),
-        });
-        self.previous = ink.clone();
+        self.live = ink.iter().map(|s| (s.clone(), None)).collect();
     }
-    pub fn commit(&mut self, ink: &Ink) {
-        if !self.pending {
+    pub fn commit(&mut self, ink: &[Rc<Shape>]) {
+        if !std::mem::take(&mut self.pending) || self.recording.is_none() {
             return;
         }
-        self.pending = false;
-        let Some(t) = self.recording else {
-            return;
-        };
-        let old = &self.previous;
-        let at = old
+        let now = Instant::now();
+        let at = self
+            .live
             .iter()
             .zip(ink)
-            .take_while(|(l, r)| Rc::ptr_eq(l, r))
+            .take_while(|((s, _), r)| Rc::ptr_eq(s, r))
             .count();
-        let tail = old[at..]
-            .iter()
-            .rev()
-            .zip(ink[at..].iter().rev())
-            .take_while(|(l, r)| Rc::ptr_eq(l, r))
-            .count();
-        if at + tail == old.len() && old.len() == ink.len() {
+        if at == self.live.len() {
+            self.live
+                .extend(ink[at..].iter().map(|s| (s.clone(), Some(now))));
             return;
         }
-        let ms = t.elapsed().as_millis() as u64;
-        self.edits.push(Edit {
-            ms,
-            at,
-            remove: old.len() - tail - at,
-            insert: ink[at..ink.len() - tail]
-                .iter()
-                .map(|s| (**s).clone())
-                .collect(),
-        });
-        self.previous = ink.clone();
+        let old: std::collections::HashMap<_, _> = self.live[at..]
+            .iter()
+            .map(|(s, t)| (Rc::as_ptr(s), *t))
+            .collect();
+        self.live.truncate(at);
+        self.live.extend(ink[at..].iter().map(|s| {
+            (
+                s.clone(),
+                old.get(&Rc::as_ptr(s)).copied().unwrap_or(Some(now)),
+            )
+        }));
     }
     pub fn play(&mut self) -> bool {
-        self.stop();
-        if self.edits.is_empty() {
+        self.cancel_playback();
+        if self.recording.is_some() {
+            self.edits = self.segment();
+        } else {
             if let Some(edits) = std::fs::read(file())
                 .ok()
                 .and_then(|v| serde_json::from_slice(&v).ok())
@@ -165,7 +165,7 @@ impl Tape {
                     .iter()
                     .any(|s| s.pts.is_empty() || !(0.01..=512.).contains(&s.width))
             {
-                self.stop();
+                self.cancel_playback();
                 return true;
             }
             self.frame
@@ -174,7 +174,7 @@ impl Tape {
             changed = true;
         }
         if ms > self.edits.last().map_or(0, |e| e.ms).saturating_add(1000) {
-            self.stop();
+            self.cancel_playback();
             return true;
         }
         changed
@@ -190,10 +190,53 @@ impl Tape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn stroke(x: f32) -> Rc<Shape> {
+        Rc::new(Shape {
+            tool: Tool::Pen,
+            width: 2.,
+            pts: vec![(x, 2.)],
+            color: [0; 3],
+            font: 0,
+            text: String::new(),
+        })
+    }
+    #[test]
+    fn clear_during_export_does_not_restore_previous_segment() {
+        let mut t = Tape::default();
+        t.start(&[stroke(1.)]);
+        let (_, old) = t.checkpoint(&[stroke(1.)]);
+        t.start(&[]);
+        let ink = [stroke(2.)];
+        t.pending = true;
+        t.commit(&ink);
+        t.accept(old);
+        let (edits, _) = t.checkpoint(&ink);
+        assert!(edits[0].insert.is_empty());
+        assert_eq!(edits[1].insert[0].pts[0].0, 2.);
+    }
+    #[test]
+    fn logging_drops_removed_ink() {
+        let mut t = Tape::default();
+        t.start(&[]);
+        let mut live = vec![stroke(0.)];
+        for i in 1..=10000 {
+            live.push(stroke(i as f32));
+            t.pending = true;
+            t.commit(&live);
+            live.pop();
+            t.pending = true;
+            t.commit(&live);
+        }
+        assert_eq!(t.live.len(), 1);
+        assert!(t.edits.is_empty());
+        let (edits, _) = t.checkpoint(&live);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[1].insert.len(), 1);
+    }
     #[test]
     fn edits_replay_without_touching_original() {
         let mut t = Tape::default();
-        let mut ink = vec![Rc::new(Shape {
+        let ink = vec![Rc::new(Shape {
             tool: Tool::Pen,
             width: 2.,
             pts: vec![(1., 2.)],
@@ -201,17 +244,15 @@ mod tests {
             font: 0,
             text: String::new(),
         })];
-        t.start(&ink);
-        ink.clear();
+        t.start(&[]);
         t.pending = true;
         t.commit(&ink);
-        t.recording = None;
-        t.edits[1].ms = 100;
+        assert!(t.edits.is_empty());
         assert!(t.play());
-        assert_eq!(t.visible(&ink).len(), 1);
-        t.advance(Duration::from_millis(101));
         assert!(t.visible(&ink).is_empty());
-        assert!(ink.is_empty());
+        t.advance(Duration::from_millis(101));
+        assert_eq!(t.visible(&ink).len(), 1);
+        assert_eq!(ink.len(), 1);
         t.advance(Duration::from_secs(2));
         assert!(t.playing.is_none());
     }

@@ -28,8 +28,11 @@ mod shortcuts;
 mod pages;
 mod tape;
 mod export;
+mod region;
 mod correct;
 mod lesson;
+mod settings;
+mod time_screen;
 
 // ───────────────────────── 데이터 ─────────────────────────
 
@@ -61,9 +64,9 @@ const ERASER_R: f32 = 10.0;
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Tool(Tool), Color(usize), Size(usize), Board(Board), Visible, Preset(usize), CustomPick,
-    Undo, Redo, Capture, MonitorPick(usize), Clear, Close, OpenFolder,
+    Undo, Redo, Capture, FullShot, AreaShot, PointerMenu, Clock, MonitorPick(usize), Clear, Close, OpenFolder,
     LineGroup, ShapeGroup, SizeBtn, ColorBtn, More, BoardGroup, PickFolder,
-    PenGroup, Sv, Hue, FontPick, FontReset, FontMenu, FontChoice(usize), OpenPdf, Shortcuts, LessonMenu, Lesson(i32), Effect(i32), UiScale(usize),
+    PenGroup, Sv, Hue, FontPick, FontReset, FontMenu, FontChoice(usize), OpenPdf, Shortcuts, DefaultShot(bool), Lesson(i32), Effect(i32), UiScale(usize),
 }
 
 struct App {
@@ -72,7 +75,9 @@ struct App {
     pages: pages::Pages,
     tape: tape::Tape,
     export: Option<export::Job>,
+    region: Option<region::Selection>,
     lesson: lesson::Lesson,
+    time: time_screen::TimeScreen,
     overlay: HWND,
     toolbar: HWND,
     monitors: Vec<RECT>,
@@ -153,15 +158,11 @@ fn stroke_style(w: f32) -> Stroke {
 }
 
 fn draw_shape(pm: &mut PixmapMut, s: &Shape, t: Transform) {
-    draw_alpha(pm, s, t, 255);
-}
-
-fn draw_alpha(pm: &mut PixmapMut, s: &Shape, t: Transform, alpha: u8) {
     if s.tool == Tool::Text { text::draw_text(pm, s, t); return; }
     let mut paint = Paint::default();
     paint.anti_alias = true;
     // 형광펜은 반투명
-    paint.set_color(bgra(s.color, if s.tool == Tool::Highlighter { 96 } else { alpha }));
+    paint.set_color(bgra(s.color, if s.tool == Tool::Highlighter { 96 } else { 255 }));
     let st = stroke_style(s.width);
     let p = &s.pts;
     if p.is_empty() { return; }
@@ -261,7 +262,6 @@ impl App {
         let buf = unsafe { std::slice::from_raw_parts_mut(self.bits, len) };
         buf.copy_from_slice(self.base.data());
         let mut pm = PixmapMut::from_bytes(buf, self.w as u32, self.h as u32).unwrap();
-        self.lesson.draw(&mut pm, Transform::identity());
         if let Some(s) = &self.current { draw_shape(&mut pm, s, Transform::identity()); }
         select::draw_overlay(self, &mut pm, Transform::identity());
         if let (Tool::Eraser, Some(e)) = (self.tool, self.eraser_pos) {
@@ -332,7 +332,6 @@ impl App {
         let t = Transform::from_translate(-x0 as f32, -y0 as f32);
         {
             let mut pm = tmp.as_mut();
-            self.lesson.draw(&mut pm, t);
             if let Some(s) = &self.current { draw_shape(&mut pm, s, t); }
             select::draw_overlay(self, &mut pm, t);
             if let (Tool::Eraser, Some(e)) = (self.tool, self.eraser_pos) {
@@ -401,7 +400,7 @@ impl App {
     }
 
     fn edited(&mut self) {
-        if self.tape.playing.is_some() { self.tape.stop(); self.rebuild_base(); }
+        if self.tape.playing.is_some() { self.tape.cancel_playback(); self.rebuild_base(); }
         self.tape.pending = self.tape.recording.is_some();
         if self.pages.view.is_some() { self.pages.dirty = Some(std::time::Instant::now()); }
     }
@@ -432,11 +431,11 @@ impl App {
     }
 
     fn clear_all(&mut self) {
-        if !self.lesson.fading.is_empty() { self.lesson.fading.clear(); self.present(); }
         if self.shapes.is_empty() { return; }
         select::clear();
         self.snapshot();
         self.shapes.clear();
+        if self.lesson.gif { self.tape.start(&self.shapes); }
         self.redraw_all();
     }
 
@@ -475,6 +474,7 @@ impl App {
         self.monitors = enum_monitors();
         self.mon_idx = i.min(self.monitors.len() - 1);
         self.setup_monitor();
+        if self.lesson.gif {self.tape.start(&self.shapes); }
         self.place_toolbar();
         save_monitor(&self.monitors[self.mon_idx]);
     }
@@ -707,7 +707,7 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
         WM_LBUTTONDOWN => {
             if a.sub_pt.is_none() && from_touch() { return 0; }
             pages::sync(a);
-            if a.tape.playing.is_some() { a.tape.stop(); a.redraw_all(); }
+            if a.tape.playing.is_some() { a.tape.cancel_playback(); a.redraw_all(); }
             let from_pen = a.sub_pt.is_some();
             if FLY_PINNED { close_fly(a); }
             let p = a.sub_pt.take().unwrap_or((lo(lp), hi(lp)));
@@ -807,12 +807,6 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
             }
             if let Some(mut s) = a.current.take() {
                 diag::stroke_end(s.pts.len());
-                if s.tool == Tool::Pen && a.lesson.fade {
-                    a.lesson.fading.push((std::time::Instant::now(), s));
-                    SetTimer(a.toolbar, lesson::FAST, 32, None);
-                    a.present();
-                    return 0;
-                }
                 if s.tool == Tool::Pen && a.lesson.correct { correct::apply(&mut s); }
                 a.snapshot();
                 draw_shape(&mut a.base.as_mut(), &s, Transform::identity());
@@ -823,9 +817,11 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
             0
         }
         WM_DISPLAYCHANGE => {
+            if a.time.open(){time_screen::command(a,0);}
             a.monitors = enum_monitors();
             if a.mon_idx >= a.monitors.len() { a.mon_idx = 0; }
             a.setup_monitor();
+            if a.lesson.gif { a.tape.start(&a.shapes); }
             0
         }
         WM_HOTKEY => { handle_hotkey(wp as i32); 0 }
@@ -868,8 +864,8 @@ fn filter_end() -> ((f32, f32), bool) { unsafe { let r = (F_RAW, F_PEND.is_some(
 // ───────────────────────── 단축키 ─────────────────────────
 
 /// Ctrl+Alt+Shift + 키 (일반 프로그램 단축키와 겹치지 않도록)
-const HOTKEYS: [(i32, u16, &str); 30] = [
-    (1, b'C' as u16, "캡처"),
+const HOTKEYS: [(i32, u16, &str); 29] = [
+    (1, b'C' as u16, "전체 화면 캡처"),
     (2, b'D' as u16, "펜/커서"),
     (3, b'V' as u16, "보기"), // H는 다른 프로그램이 사용 중
     (4, b'Z' as u16, "되돌리기"),
@@ -891,26 +887,30 @@ const HOTKEYS: [(i32, u16, &str); 30] = [
     (20, 0xBD, "배율 또는 반경 줄이기"),
     (21, 0xBB, "배율 또는 반경 늘리기"),
     (22, b'Q' as u16, "효과 끄기"),
-    (23, b'I' as u16, "사라지는 펜"),
-    (24, b'J' as u16, "레이저 포인터"),
     (25, b'A' as u16, "도형 보정"),
-    (26, b'K' as u16, "KST 시계"),
-    (27, b'U' as u16, "타이머 표시"),
+    (26, b'K' as u16, "전체화면 KST 시계"),
+    (27, b'U' as u16, "전체화면 타이머"),
     (28, b'G' as u16, "타이머 시작 / 정지"),
-    (29, b'N' as u16, "판서 녹화"),
+    (29, b'N' as u16, "GIF 함께 저장"),
     (30, b'O' as u16, "판서 재생"),
+    (31, b'W' as u16, "영역 캡처"),
 ];
 
 fn handle_hotkey(id: i32) {
     let a = app();
     unsafe {
         match id {
-            1 => export::capture(a),
+            _ if a.region.is_some() => return,
+            26..=28 => time_screen::command(a,id),
+            101 if a.fx.zoomed() => presenter::command(a,20),
+            102 if a.fx.zoomed() => presenter::command(a,21),
+            _ if a.time.open() => return,
+            1 | 31 => export::capture(a,id==31),
             2 => a.set_tool(if a.tool == Tool::Cursor { Tool::Pen } else { Tool::Cursor }),
             3 => { let v = !a.visible; a.set_visible(v) }
             4 => a.do_undo(),
             5 => a.do_redo(),
-            6 => a.set_tool(Tool::Pen),
+            6 => { a.pen_kind=Tool::Pen; a.set_tool(Tool::Pen); }
             7 => a.set_tool(Tool::Eraser),
             8 => toolbar_click(a, Act::LineGroup, 0.0, 0.0),
             9 => toolbar_click(a, Act::ShapeGroup, 0.0, 0.0),
@@ -921,11 +921,8 @@ fn handle_hotkey(id: i32) {
             14 => { a.color = (a.color + 1) % 8; pen_if_idle(a); }
             15 => { a.color = (a.color + 7) % 8; pen_if_idle(a); }
             16 => tray::toggle(a),
-            17..=22 => {
-                if id == 22 && a.lesson.laser { lesson::command(a, 24); }
-                presenter::command(a, id);
-            }
-            23..=30 => lesson::command(a, id),
+            17..=22 => presenter::command(a,id),
+            25 | 29 | 30 => lesson::command(a, id),
             _ => {}
         }
     }
@@ -945,10 +942,10 @@ const SW: f32 = 19.0;  // 툴바 색상 칸
 const PICK_W: f32 = 128.0; // 컬러피커 폭
 
 #[derive(Clone, Copy, PartialEq)]
-enum Fly { Lesson, Pen, Line, Shape, Size, Color, Board, More, Font }
+enum Fly { Pointers, Shots, Pen, Line, Shape, Size, Color, Board, More, Font }
 
 #[derive(Clone, Copy, PartialEq)]
-enum It { Sep, Btn(Act), Preview }
+enum It { Caption(&'static str), Sep, Btn(Act), Preview }
 
 type Item = (f32, f32, f32, f32, It);
 
@@ -1006,6 +1003,8 @@ fn is_shape(t: Tool) -> bool { matches!(t, Tool::Rect | Tool::Ellipse) }
 /// 마우스를 올리면 패널이 열리는 버튼
 fn group_of(act: Act) -> Option<Fly> {
     match act {
+        Act::PointerMenu => Some(Fly::Pointers),
+        Act::Capture => Some(Fly::Shots),
         Act::PenGroup => Some(Fly::Pen),
         Act::LineGroup => Some(Fly::Line),
         Act::ShapeGroup => Some(Fly::Shape),
@@ -1022,7 +1021,7 @@ fn tb_items() -> (Vec<Item>, f32) {
     let bx = M + (PW - TBW) / 2.0;
     let mut y = M + 3.0;
     let groups: [&[Act]; 5] = [
-        &[Act::Visible, Act::Effect(17), Act::Effect(18)],
+        &[Act::Visible, Act::PointerMenu, Act::Clock],
         &[Act::Tool(Tool::Cursor), Act::Tool(Tool::Select), Act::PenGroup, Act::LineGroup, Act::ShapeGroup, Act::SizeBtn],
         &[Act::BoardGroup, Act::Undo, Act::Redo, Act::Tool(Tool::Eraser), Act::Clear, Act::Capture],
         &[Act::ColorBtn],
@@ -1065,7 +1064,8 @@ fn scale_items(v: Vec<Item>, s: f32) -> Vec<Item> {
 fn fly_items(f: Fly, a: &App) -> (Vec<Item>, f32, f32) {
     let b = |act: Act| (It::Btn(act), BS, BS);
     let rows: Vec<Vec<(It, f32, f32)>> = match f {
-        Fly::Lesson => lesson::rows(),
+        Fly::Pointers => vec![vec![b(Act::Effect(17)), b(Act::Effect(18)), b(Act::Effect(19)), b(Act::Effect(22))]],
+        Fly::Shots => vec![vec![b(Act::FullShot), b(Act::AreaShot)]],
         Fly::Pen => vec![[Tool::Pen, Tool::Highlighter, Tool::Text].iter().map(|t| b(Act::Tool(*t))).collect()],
         Fly::Line => vec![[Tool::Line, Tool::Dashed, Tool::Arrow].iter().map(|t| b(Act::Tool(*t))).collect()],
         Fly::Shape => vec![[Tool::Rect, Tool::Ellipse].iter().map(|t| b(Act::Tool(*t))).collect()],
@@ -1086,22 +1086,14 @@ fn fly_items(f: Fly, a: &App) -> (Vec<Item>, f32, f32) {
             r.push(vec![(It::Btn(Act::FontPick), 210.0, 32.0)]);
             r
         }
-        Fly::More => vec![
-            (0..a.monitors.len()).map(|i| b(Act::MonitorPick(i))).collect(),
-            vec![b(Act::PickFolder), b(Act::OpenFolder)],
-            vec![b(Act::FontMenu), b(Act::OpenPdf), (It::Btn(Act::Shortcuts), 112.0, BS)],
-            vec![(It::Btn(Act::Effect(19)), 234.0, BS)],
-            vec![b(Act::Effect(20)), (It::Btn(Act::Effect(0)), 54.0, BS), b(Act::Effect(21)), (It::Btn(Act::Effect(22)), 96.0, BS)],
-            (0..UI_SCALES.len()).map(|i| (It::Btn(Act::UiScale(i)), 38.0, 28.0)).collect(),
-            vec![(It::Btn(Act::LessonMenu), 190.0, BS), b(Act::Close)],
-        ],
+        Fly::More => return settings::layout(a),
     };
     let p = 6.0;
     let mut v = vec![];
     let mut y = M + p;
     let mut maxw: f32 = 0.0;
     for (ri, row) in rows.iter().enumerate() {
-        let sep = (ri > 0 && matches!(f, Fly::More | Fly::Lesson)) || (ri == 4 && f == Fly::Color) || (f == Fly::Font && ri + 1 == rows.len());
+        let sep = (ri == 4 && f == Fly::Color) || (f == Fly::Font && ri + 1 == rows.len());
         if sep {
             v.push((M + p, y + 3.0, 0.0, 1.0, It::Sep));
             y += 7.0;
@@ -1191,8 +1183,12 @@ fn lucide(name: &str) -> &'static str {
         "arrow" => r#"<path d="M7 7h10v10"/><path d="M7 17 17 7"/>"#,
         "eraser" => r#"<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>"#,
         "eye" => r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#,
+        "crop" => r#"<path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/>"#,
         "scan" => r#"<path d="M4 7V6a2 2 0 0 1 2-2h1m10 0h1a2 2 0 0 1 2 2v1m0 10v1a2 2 0 0 1-2 2h-1m-10 0H6a2 2 0 0 1-2-2v-1"/><circle cx="12" cy="12" r="4"/>"#,
         "zoom-in" => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35M11 8v6M8 11h6"/>"#,
+        "clock" => r#"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"#,
+        "timer" => r#"<path d="M10 2h4m-2 12 3-3"/><circle cx="12" cy="14" r="8"/>"#,
+        "maximize" => r#"<path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"/>"#,
         "eye-off" => r#"<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>"#,
         "undo" => r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>"#,
         "redo" => r#"<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>"#,
@@ -1200,6 +1196,7 @@ fn lucide(name: &str) -> &'static str {
         "camera" => r#"<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>"#,
         "check" => r#"<path d="M20 6 9 17l-5-5"/>"#,
         "monitor" => r#"<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>"#,
+        "ban" => r#"<circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 14.14 14.14"/>"#,
         "power" => r#"<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>"#,
         "pipette" => r#"<path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z"/>"#,
         "folder-pen" => r#"<path d="M2 11.5V5a2 2 0 0 1 2-2h3.9c.7 0 1.3.3 1.7.9l.8 1.2c.4.6 1 .9 1.7.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9.5"/><path d="M11.378 13.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/>"#,
@@ -1318,7 +1315,9 @@ fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, hove
     let hover_bg = col(255, 255, 255, 24);
     let isz = (bw.min(bh) * 0.66).min(24.0 * s);
     let custom = a.palette[CUSTOM_SLOT];
+    if a.fly==Some(Fly::More) && settings::draw(pm,a,(x,y,bw,bh,it),s,hovered){return;}
     let act = match it {
+        It::Caption(_) => return,
         It::Sep => { fill(pm, Rect::from_xywh(x, y, bw.max(1.0), bh.max(1.0)).map(PathBuilder::from_rect), col(255, 255, 255, 26)); return; }
         It::Preview => {
             fill(pm, rrect(x, y, bw, bh, 5.0 * s), col(custom[0], custom[1], custom[2], 255));
@@ -1394,6 +1393,10 @@ fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, hove
 
     let active = match act {
         Act::Tool(t) => a.tool == t,
+        Act::PointerMenu => (17..=19).any(|i|a.fx.active(i)),
+        Act::Clock => a.time.open(),
+        Act::FullShot => !a.lesson.area,
+        Act::AreaShot => a.lesson.area,
         Act::PenGroup => is_pen(a.tool),
         Act::LineGroup => is_line(a.tool),
         Act::ShapeGroup => is_shape(a.tool),
@@ -1454,7 +1457,21 @@ fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, hove
         Act::Undo => icon(pm, lucide("undo"), if a.undo.is_empty() { &dim } else { &color }, cx, cy, isz),
         Act::Redo => icon(pm, lucide("redo"), if a.redo.is_empty() { &dim } else { &color }, cx, cy, isz),
         Act::Clear => icon(pm, lucide("trash"), &color, cx, cy, isz),
-        Act::Capture => icon(pm, lucide(if captured { "check" } else { "camera" }), &color, cx, cy, isz),
+        Act::PointerMenu => {
+            let name=if a.fx.active(19) {"maximize"} else if a.fx.active(18) {"zoom-in"} else {"scan"};
+            icon(pm,lucide(name),&color,cx,cy,isz); corner(pm);
+        }
+        Act::Clock => icon(pm,lucide(if a.time.timer(){"timer"}else{"clock"}),&color,cx,cy,isz),
+        Act::Capture => {
+            icon(pm, lucide(if captured { "check" } else if a.lesson.area { "crop" } else { "camera" }), &color, cx, cy, isz);corner(pm);
+            if a.tape.recording.is_some(){fill(pm,PathBuilder::from_circle(cx+10.*s,cy-9.*s,3.5*s),col(255,85,75,255));}
+        }
+        Act::FullShot => icon(pm,lucide("camera"),&color,cx,cy,isz),
+        Act::AreaShot => icon(pm,lucide("crop"),&color,cx,cy,isz),
+        Act::Effect(id @ (17..=19 | 22)) => {
+            let name=match id {17=>"scan",18=>"zoom-in",19=>"maximize",_=>"ban"};
+            icon(pm,lucide(name),&color,cx,cy,isz);
+        }
         Act::MonitorPick(i) => {
             let n = i + 1;
             let mut body = lucide("monitor").to_string();
@@ -1467,12 +1484,6 @@ fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, hove
         Act::OpenFolder => icon(pm, lucide("folder"), &color, cx, cy, isz),
         Act::PickFolder => icon(pm, lucide("folder-pen"), &color, cx, cy, isz),
         Act::FontMenu => icon(pm, lucide("font"), &color, cx, cy, isz),
-        Act::LessonMenu | Act::Lesson(_) => {
-            let label = if let Act::Lesson(id) = act { lesson::label(a, id).0 } else { "강의 도구 · 시계 · 녹화".into() };
-            text::draw_str_center(pm, &label, cx, cy, 13.0 * s, [245,245,245]);
-        }
-        Act::Effect(17) => icon(pm, lucide("scan"), &color, cx, cy, isz),
-        Act::Effect(18) => icon(pm, lucide("zoom-in"), &color, cx, cy, isz),
         Act::Shortcuts | Act::Effect(_) => {
             let label = if let Act::Effect(id) = act { a.fx.label(id) } else { "단축키 설정".into() };
             text::draw_str_center(pm, &label, cx, cy, 13.0 * s, [245, 245, 245]);
@@ -1681,7 +1692,7 @@ unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             if h.map(|x| x.0) != a.hover {
                 a.hover = h.map(|x| x.0);
                 track_leave(hwnd);
-                if !FLY_PINNED { match h {
+                if !FLY_PINNED && !a.time.open() { match h {
                     // 마우스를 올리면 옆 패널 열기
                     Some((act, by, bh)) => match group_of(act) {
                         // 컬러피커·설정은 마우스를 올려도 열지 않고 클릭으로만 연다
@@ -1732,7 +1743,15 @@ unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             }
             0
         }
-        WM_TIMER if wp == lesson::TICK => { export::finish(a, false); pages::sync(a); lesson::hud(a); 0 }
+        WM_TIMER if a.region.is_some() && matches!(wp,lesson::TICK|lesson::FAST|presenter::TIMER|tray::TIMER_TOP) => {
+            if GetAsyncKeyState(VK_ESCAPE as i32)<0 {region::end(a,false);}
+            0
+        }
+        WM_TIMER if wp == lesson::TICK => {
+            export::finish(a,false);
+            if a.time.open(){time_screen::tick(a);} else {pages::sync(a);lesson::hud(a);}
+            0
+        }
         WM_TIMER if wp == lesson::FAST => { lesson::fast(a); 0 }
         WM_TIMER if wp == presenter::TIMER => { presenter::command(a, 0); 0 }
         WM_TIMER if wp == tray::TIMER_TOP => { tray::keep_top(a); 0 }
@@ -1740,6 +1759,7 @@ unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_DPICHANGED => { a.refresh_toolbar(); 0 }
         WM_HOTKEY => { handle_hotkey(wp as i32); 0 }
         WM_DESTROY => {
+            region::end(a,false);
             text::commit_text(a);
             if a.drawing && a.tool == Tool::Select { select::up(a); }
             export::finish(a, true);
@@ -1747,7 +1767,7 @@ unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             a.tape.stop();
             pages::flush(a);
             DestroyWindow(a.lesson.hud);
-            DestroyWindow(a.lesson.pointer);
+            if !a.time.hwnd.is_null(){DestroyWindow(a.time.hwnd);}
             a.fx.destroy();
             tray::remove(hwnd);
             for (id, _, _) in HOTKEYS { UnregisterHotKey(hwnd, id); }
@@ -1785,6 +1805,7 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         pen_if_idle(a);
                         return 0;
                     }
+                    Act::FullShot | Act::AreaShot => {close_fly(a);a.lesson.area=act==Act::AreaShot;lesson::save_options(a);a.refresh_toolbar();export::capture(a,a.lesson.area);return 0;}
                     Act::Tool(t) => {
                         if is_pen(t) { a.pen_kind = t } else if is_line(t) { a.line_kind = t } else if is_shape(t) { a.shape_kind = t }
                         a.set_tool(t);
@@ -1810,19 +1831,14 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     Act::FontPick => text::pick_font(a),
                     Act::FontReset => text::reset_font(a),
                     Act::Shortcuts => { close_fly(a); presenter::command(a, 22); shortcuts::open(a); return 0; }
-                    Act::LessonMenu | Act::Lesson(45) => {
-                        let target = if act == Act::LessonMenu { Fly::Lesson } else { Fly::More };
-                        let s = tb_scale(a.toolbar);
-                        if let Some((_, y, _, h)) = item_rect(&tb_items().0, Act::More) {
-                            close_fly(a);
-                            open_fly(a, target, y*s, h*s, false);
-                            FLY_PINNED = true;
-                        }
-                        return 0;
+                    Act::DefaultShot(area) => {
+                        a.lesson.area=area;
+                        lesson::save_options(a);
+                        render_flyout();
                     }
                     Act::Lesson(id) => { lesson::command(a, id); return 0; }
                     Act::Effect(0) => return 0,
-                    Act::Effect(id) => { handle_hotkey(id); return 0; }
+                    Act::Effect(id) => { if matches!(id,17..=19|22){close_fly(a);if a.fx.active(id){return 0;}} handle_hotkey(id); return 0; }
                     Act::OpenPdf => { close_fly(a); open_pdf(a); return 0; }
                     Act::UiScale(i) => { set_ui_scale(a, i); return 0; }
                     Act::FontChoice(i) => { text::choose(a, i); render_flyout(); return 0; }
@@ -1870,9 +1886,17 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 unsafe fn toolbar_click(a: &mut App, act: Act, by: f32, bh: f32) {
+    if a.time.open() && act!=Act::Clock {time_screen::command(a,0);}
     // 클릭 = 바로 전환 (이미 선택된 상태면 다음 종류로). 패널은 마우스를 올리면 열림.
     let next = |cur: Tool, list: &[Tool]| list[(list.iter().position(|&t| t == cur).unwrap_or(0) + 1) % list.len()];
     match act {
+        Act::PointerMenu => {
+            close_fly(a);
+            let next=a.fx.next();
+            presenter::command(a,next);
+        }
+        Act::Capture => {close_fly(a);export::capture(a,a.lesson.area);}
+        Act::Clock => time_screen::command(a,1),
         Act::PenGroup => {
             if is_pen(a.tool) { a.pen_kind = next(a.pen_kind, &[Tool::Pen, Tool::Highlighter, Tool::Text]); }
             a.set_tool(a.pen_kind);
@@ -1909,8 +1933,7 @@ unsafe fn toolbar_click(a: &mut App, act: Act, by: f32, bh: f32) {
                 Act::Visible => { let v = !a.visible; a.set_visible(v) }
                 Act::Undo => a.do_undo(),
                 Act::Redo => a.do_redo(),
-                Act::Effect(id @ (17 | 18)) => presenter::command(a, id),
-                Act::Capture => export::capture(a),
+
                 Act::Clear => a.clear_all(),
                 _ => {}
             }
@@ -2130,7 +2153,7 @@ fn main() {
         load_ui_scale();
         let mem_dc = CreateCompatibleDC(null_mut());
         let boxed = Box::new(App {
-            pages: pages::Pages::default(), tape: tape::Tape::default(), export: None, lesson: lesson::Lesson::new(),
+            pages: pages::Pages::default(), tape: tape::Tape::default(), export: None, region: None, lesson: lesson::Lesson::new(), time: time_screen::TimeScreen::new(),
             fx: presenter::Presenter::default(), keys: shortcuts::Keys::load(),
             overlay, toolbar, monitors, mon_idx,
             mem_dc, dib: null_mut(), old_bmp: null_mut(), bits: null_mut(), w: 1, h: 1,
@@ -2149,7 +2172,9 @@ fn main() {
         APP = Box::into_raw(boxed);
         let a = app();
 
+        lesson::restore_options(a);
         a.setup_monitor();
+        if a.lesson.gif { a.tape.start(&a.shapes); }
         diag::init();
         ShowWindow(overlay, SW_SHOWNOACTIVATE);
         a.place_toolbar();

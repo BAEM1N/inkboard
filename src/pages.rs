@@ -247,8 +247,7 @@ pub unsafe fn sync(a: &mut App) {
         }
     }
     select::clear();
-    a.lesson.fading.clear();
-    a.tape.stop();
+    a.tape.cancel_playback();
     if a.pages.view.is_none() {
         a.pages.desktop = Some((
             std::mem::take(&mut a.shapes),
@@ -269,9 +268,10 @@ pub unsafe fn sync(a: &mut App) {
         a.board = b;
     }
     a.pages.view = next;
+    if a.lesson.gif { a.tape.start(&a.shapes); }
     a.redraw_all();
     a.refresh_toolbar();
-    if a.fly == Some(Fly::Lesson) {
+    if a.fly == Some(Fly::More) {
         render_flyout();
     }
 }

@@ -3,7 +3,7 @@
 
 #define AppName "Inkboard"
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.1.4"
 #endif
 #define Stage "..\dist\stage"
 

@@ -48,8 +48,23 @@ impl Presenter {
             17 => self.spot,
             18 => self.zoom == Zoom::Lens,
             19 => self.zoom == Zoom::Full,
+            22 => !self.spot && !self.zoomed(),
             _ => false,
         }
+    }
+    pub fn next(&self) -> i32 {
+        if self.spot {
+            18
+        } else if self.zoom == Zoom::Lens {
+            19
+        } else if self.zoom == Zoom::Full {
+            22
+        } else {
+            17
+        }
+    }
+    pub fn zoomed(&self) -> bool {
+        self.zoom != Zoom::Off
     }
     fn factor(&self) -> f32 {
         2.0 + self.step as f32 * 0.5
@@ -58,7 +73,7 @@ impl Presenter {
         match id {
             17 => "스포트라이트".into(),
             18 => "돋보기".into(),
-            19 => "화면 확대".into(),
+            19 => "전체화면".into(),
             20 => "−".into(),
             21 => "+".into(),
             22 => "효과 끄기".into(),
@@ -70,11 +85,10 @@ impl Presenter {
         match id {
             17 => {
                 self.spot = !self.spot;
-                if self.spot && self.zoom == Zoom::Full {
-                    self.zoom = Zoom::Off;
-                }
+                self.zoom = Zoom::Off;
             }
             18 => {
+                self.spot = false;
                 self.zoom = if self.zoom == Zoom::Lens {
                     Zoom::Off
                 } else {
@@ -162,7 +176,14 @@ impl Presenter {
             instance,
             null(),
         );
-        let mut excluded = [self.host, self.shade, a.toolbar, a.flyout, a.toast, a.lesson.hud, a.lesson.pointer];
+        let mut excluded = [
+            self.host,
+            self.shade,
+            a.toolbar,
+            a.flyout,
+            a.toast,
+            a.lesson.hud,
+        ];
         if self.mag.is_null()
             || MagSetWindowFilterList(
                 self.mag,
@@ -302,6 +323,7 @@ impl Presenter {
 }
 
 pub unsafe fn command(a: &mut App, id: i32) {
+    let was_zoomed = a.fx.zoomed();
     let mut fx = std::mem::take(&mut a.fx);
     if id != 0 {
         fx.change(id);
@@ -324,6 +346,15 @@ pub unsafe fn command(a: &mut App, id: i32) {
             MB_ICONWARNING,
         );
     }
+    if was_zoomed != fx.zoomed() {
+        for (key, vk) in [(101, VK_SUBTRACT), (102, VK_ADD)] {
+            if fx.zoomed() {
+                RegisterHotKey(a.toolbar, key, 0, vk as u32);
+            } else {
+                UnregisterHotKey(a.toolbar, key);
+            }
+        }
+    }
     a.fx = fx;
     if first && a.fx.last.is_some() {
         if tray::toolbar_hidden() {
@@ -332,7 +363,7 @@ pub unsafe fn command(a: &mut App, id: i32) {
             tray::keep_top(a);
         }
     }
-    if id != 0 && a.fly == Some(Fly::More) {
+    if id != 0 && matches!(a.fly, Some(Fly::More | Fly::Pointers)) {
         render_flyout();
     }
 }
@@ -355,10 +386,14 @@ mod tests {
     #[test]
     fn modes() {
         let mut f = Presenter::default();
+        assert_eq!(f.next(), 17);
         f.change(17);
+        assert_eq!(f.next(), 18);
         f.change(18);
-        assert!(f.active(17) && f.active(18));
+        assert!(!f.active(17) && f.active(18));
+        assert_eq!(f.next(), 19);
         f.change(19);
+        assert_eq!(f.next(), 22);
         assert!(f.active(19) && !f.active(17) && !f.active(18));
         for _ in 0..20 {
             f.change(21);
@@ -366,5 +401,6 @@ mod tests {
         assert_eq!(f.factor(), 5.);
         f.change(22);
         assert_eq!(f.zoom, Zoom::Off);
+        assert_eq!(f.next(), 17);
     }
 }

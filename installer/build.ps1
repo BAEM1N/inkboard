@@ -1,6 +1,6 @@
 ﻿# Inkboard 설치 파일 빌드
-# 사용: powershell -ExecutionPolicy Bypass -File installer\build.ps1 [-Version 1.1.0]
-param([string]$Version = "1.1.0")
+# 사용: powershell -ExecutionPolicy Bypass -File installer\build.ps1 [-Version 1.1.4]
+param([string]$Version = "1.1.4")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root

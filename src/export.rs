@@ -71,38 +71,36 @@ fn draw(img: &mut Pixmap, s: &Shape, fonts: &Fonts) {
     }
 }
 
-// Keep previous pixels between frames. Encode only the rectangle that changed,
-// including pixels restored to the background by erase, undo or clear.
-fn frame(image: &Pixmap, old: Option<&Pixmap>, delay: u16) -> gif::Frame<'static> {
+// New recordings are append-only. Limit encoding to the new stroke instead of
+// copying and comparing two entire monitor buffers on every frame.
+fn bounds(image: &Pixmap, strokes: &[Shape]) -> Option<(usize, usize, usize, usize)> {
     let (w, h) = (image.width() as usize, image.height() as usize);
-    let (mut x0, mut y0, mut x1, mut y1) = (0, 0, w, h);
-    if let Some(old) = old {
-        (x0, y0, x1, y1) = (w, h, 0, 0);
-        for (y, (row, prev)) in image
-            .pixels()
-            .chunks_exact(w)
-            .zip(old.pixels().chunks_exact(w))
-            .enumerate()
-        {
-            if row == prev {
-                continue;
-            }
-            let mut diff = row
-                .iter()
-                .zip(prev)
-                .enumerate()
-                .filter(|(_, (a, b))| a != b);
-            if let Some((x, _)) = diff.next() {
-                x0 = x0.min(x);
-                x1 = x1.max(diff.next_back().map_or(x, |(i, _)| i) + 1);
-                y0 = y0.min(y);
-                y1 = y + 1;
-            }
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for s in strokes {
+        if s.tool == Tool::Text {
+            return Some((0, 0, w, h));
         }
-        if y1 == 0 {
-            (x0, y0, x1, y1) = (0, 0, 1, 1);
+        let pad = if s.tool == Tool::Arrow {
+            (s.width * 4.).max(16.)
+        } else {
+            0.
+        } + s.width
+            + 3.;
+        for &(x, y) in &s.pts {
+            x0 = x0.min((x - pad).floor() as usize);
+            y0 = y0.min((y - pad).floor() as usize);
+            x1 = x1.max(((x + pad).ceil() as usize).min(w));
+            y1 = y1.max(((y + pad).ceil() as usize).min(h));
         }
     }
+    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+}
+fn frame(
+    image: &Pixmap,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    delay: u16,
+) -> gif::Frame<'static> {
+    let w = image.width() as usize;
     let mut rgb = Vec::with_capacity((x1 - x0) * (y1 - y0) * 3);
     for row in image.data().chunks_exact(w * 4).take(y1).skip(y0) {
         for p in row[x0 * 4..x1 * 4].chunks_exact(4) {
@@ -122,34 +120,30 @@ fn pair(path: &Path, bg: Pixmap, edits: &[Edit], fonts: &Fonts) -> Result<()> {
         return Err("빈 녹화".into());
     }
     let gif = path.with_extension("gif");
-    let mut image = bg.clone();
-    let mut shapes: Vec<&Shape> = vec![];
+    let mut image = bg;
     create(&gif, |out| {
-        let mut encoder =
-            gif::Encoder::new(out, bg.width().try_into()?, bg.height().try_into()?, &[])?;
+        let mut encoder = gif::Encoder::new(
+            out,
+            image.width().try_into()?,
+            image.height().try_into()?,
+            &[],
+        )?;
         encoder.set_repeat(gif::Repeat::Infinite)?;
         for (i, e) in edits.iter().enumerate() {
-            let end =
-                e.at.checked_add(e.remove)
-                    .filter(|&n| n <= shapes.len())
-                    .ok_or("잘못된 녹화 순서")?;
-            let append = e.at == shapes.len();
-            let prev = (i != 0).then(|| image.clone());
-            shapes.splice(e.at..end, e.insert.iter());
-            if append {
-                for s in &e.insert {
-                    draw(&mut image, s, fonts);
-                }
+            let rect = if i == 0 {
+                (0, 0, image.width() as usize, image.height() as usize)
+            } else if let Some(rect) = bounds(&image, &e.insert) {
+                rect
             } else {
-                image.data_mut().copy_from_slice(bg.data());
-                for s in &shapes {
-                    draw(&mut image, s, fonts);
-                }
+                continue;
+            };
+            for s in &e.insert {
+                draw(&mut image, s, fonts);
             }
             let delay = edits.get(i + 1).map_or(150, |next| {
                 (next.ms.saturating_sub(e.ms) / 10).clamp(5, 300) as u16
             });
-            encoder.write_frame(&frame(&image, prev.as_ref(), delay))?;
+            encoder.write_frame(&frame(&image, rect, delay))?;
         }
         encoder.into_inner()?;
         Ok(())
@@ -205,7 +199,10 @@ unsafe fn warning(a: &App, msg: &str) {
     );
 }
 
-pub unsafe fn capture(a: &mut App) {
+pub unsafe fn capture(a: &mut App, select: bool) {
+    if a.region.is_some() {
+        return;
+    }
     finish(a, false);
     if a.export.is_some() {
         warning(
@@ -219,6 +216,10 @@ pub unsafe fn capture(a: &mut App) {
     }
     text::commit_text(a);
     pages::sync(a);
+    if a.tape.playing.is_some() {
+        a.tape.cancel_playback();
+        a.redraw_all();
+    }
     let recording = a.tape.recording.is_some();
     if recording && !a.visible {
         warning(a, "판서를 보이게 한 뒤 녹화 구간을 캡처하세요.");
@@ -245,7 +246,7 @@ pub unsafe fn capture(a: &mut App) {
     let mut hidden = vec![];
     if recording {
         a.fx.hide();
-        for win in [a.lesson.hud, a.lesson.pointer] {
+        for win in [a.lesson.hud] {
             if IsWindowVisible(win) != 0 {
                 ShowWindow(win, SW_HIDE);
                 hidden.push(win);
@@ -285,10 +286,32 @@ pub unsafe fn capture(a: &mut App) {
             draw_shape(&mut img.as_mut(), s, Transform::identity());
         }
     }
+    if select {
+        region::begin(a, img, bg, path);
+    } else {
+        save(a, img, bg, path, (0, 0));
+    }
+}
+
+pub unsafe fn save(
+    a: &mut App,
+    img: Pixmap,
+    bg: Option<Pixmap>,
+    path: PathBuf,
+    origin: (i32, i32),
+) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
     let copied = copy_to_clipboard(a.toolbar, img.data(), w, h);
     let card = toast::make_card(img.data(), w, h, tb_scale(a.toolbar));
     if let Some(background) = bg {
-        let (edits, boundary) = a.tape.checkpoint(&a.shapes);
+        let (mut edits, boundary) = a.tape.checkpoint(&a.shapes);
+        // Translate only the exported copy. The next recording still uses monitor coordinates.
+        for s in edits.iter_mut().flat_map(|edit| &mut edit.insert) {
+            for (x, y) in &mut s.pts {
+                *x -= origin.0 as f32;
+                *y -= origin.1 as f32;
+            }
+        }
         let mut fonts = Fonts::new();
         for s in edits
             .iter()
@@ -441,7 +464,7 @@ mod tests {
             }
             states.push((pixels[(15 * 64 + 10) * 4], pixels[(15 * 64 + 40) * 4]));
         }
-        assert_eq!(states, [(255, 255), (220, 255), (255, 255), (255, 220)]);
+        assert_eq!(states, [(255, 255), (255, 220)]);
         drop(reader);
         live.push(Rc::new(ink(50.)));
         tape.pending = true;
