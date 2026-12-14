@@ -376,6 +376,14 @@ unsafe fn overlay_alpha(a: &App, alpha: u8) -> bool {
         ULW_ALPHA,
     ) != 0
 }
+#[cfg(target_os = "macos")]
+unsafe fn screen(img: &mut Pixmap, r: RECT) -> bool {
+    match capture_screen(r) {
+        Some(v) if v.len() == img.data().len() => { img.data_mut().copy_from_slice(&v); true }
+        _ => false,
+    }
+}
+#[cfg(windows)]
 unsafe fn screen(img: &mut Pixmap, r: RECT) -> bool {
     let (w, h) = (img.width() as i32, img.height() as i32);
     let sdc = GetDC(null_mut());

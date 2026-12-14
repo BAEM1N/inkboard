@@ -77,7 +77,12 @@ fn load_font_file(face: &str, path: &std::path::Path, index: u32) -> Option<usiz
     Some(fonts().len() - 1)
 }
 
+/// 글꼴 이름 → 파일 경로 (CoreText)
+#[cfg(target_os = "macos")]
+fn resolve_font_file(face: &str) -> Option<(std::path::PathBuf, u32)> { font_file(face) }
+
 /// 레지스트리에서 글꼴 이름 → 파일 경로(+컬렉션 인덱스) 찾기
+#[cfg(windows)]
 fn resolve_font_file(face: &str) -> Option<(std::path::PathBuf, u32)> {
     use windows_sys::Win32::System::Registry::*;
     let sub = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts");
@@ -116,7 +121,16 @@ fn resolve_font_file(face: &str) -> Option<(std::path::PathBuf, u32)> {
     best.map(|b| (b.1, b.2))
 }
 
+/// 설정 → 글꼴 바꾸기 (설치된 글꼴 목록에서 고른다)
+#[cfg(target_os = "macos")]
+pub unsafe fn pick_font(a: &mut App) {
+    close_fly(a);
+    let Some(face) = choose_from("판서 글꼴을 고르세요", &font_families()) else { return };
+    use_face(a, face);
+}
+
 /// 설정 → 글꼴 바꾸기
+#[cfg(windows)]
 pub unsafe fn pick_font(a: &mut App) {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     close_fly(a);
@@ -132,6 +146,10 @@ pub unsafe fn pick_font(a: &mut App) {
     if ChooseFontW(&mut cf) == 0 { return; }
     let len = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(32);
     let face = String::from_utf16_lossy(&lf.lfFaceName[..len]);
+    use_face(a, face);
+}
+
+unsafe fn use_face(a: &mut App, face: String) {
     match resolve_font_file(&face) {
         Some((path, idx)) => match load_font_file(&face, &path, idx) {
             Some(i) => {
@@ -376,6 +394,10 @@ const CANDIDATES: &[(&str, &str)] = &[
     ("바탕", "Batang"),
     ("Segoe UI", "Segoe UI"),
     ("Consolas", "Consolas"),
+    ("Apple SD 산돌고딕 Neo", "Apple SD Gothic Neo"),
+    ("애플명조", "AppleMyungjo"),
+    ("Helvetica Neue", "Helvetica Neue"),
+    ("Menlo", "Menlo"),
 ];
 
 static mut AVAIL: Option<Vec<(&'static str, usize, String, String, u32)>> = None;

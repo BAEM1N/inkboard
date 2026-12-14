@@ -2,6 +2,7 @@
 //! 툴바를 항상 맨 위로 유지하는 것도 여기서 한다.
 
 use crate::*;
+#[cfg(windows)]
 use windows_sys::Win32::UI::Shell::*;
 
 pub const WM_TRAY: u32 = WM_APP + 5;
@@ -56,6 +57,7 @@ pub unsafe fn to_handle(pix: &Pixmap, is_icon: bool, hx: u32, hy: u32) -> HICON 
     hi
 }
 
+#[cfg(windows)]
 unsafe fn nid(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut d: NOTIFYICONDATAW = std::mem::zeroed();
     d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -64,6 +66,43 @@ unsafe fn nid(hwnd: HWND) -> NOTIFYICONDATAW {
     d
 }
 
+/// 메뉴 막대 아이콘 (macOS). 메뉴는 열 때마다 현재 상태로 만든다
+#[cfg(target_os = "macos")]
+pub unsafe fn add(_hwnd: HWND) {
+    if ICON.is_null() { ICON = make_icon(); }
+    status_item(ICON, menu_items, menu_action);
+}
+#[cfg(target_os = "macos")]
+fn menu_items() -> Vec<(String, isize)> {
+    let a = app();
+    vec![
+        ("판서·툴바를 맨 앞으로".into(), 4),
+        (if toolbar_hidden() { "툴바 보이기" } else { "툴바 숨기기" }.into(), ID_TOOLBAR as isize),
+        (if a.visible { "판서 숨기기" } else { "판서 보이기" }.into(), ID_INK as isize),
+        (String::new(), 0),
+        ("종료".into(), ID_EXIT as isize),
+    ]
+}
+#[cfg(target_os = "macos")]
+fn menu_action(tag: isize) {
+    unsafe {
+        let a = app();
+        match tag as usize {
+            ID_TOOLBAR => toggle(a),
+            ID_INK => { let v = !a.visible; a.set_visible(v); }
+            ID_EXIT => { DestroyWindow(a.toolbar); return; }
+            4 => { if HIDDEN { set_hidden(a, false); } else { keep_top(a); } }
+            _ => {}
+        }
+        a.refresh_toolbar();
+    }
+}
+#[cfg(target_os = "macos")]
+pub unsafe fn remove(_hwnd: HWND) { remove_status_item(); }
+#[cfg(target_os = "macos")]
+pub unsafe fn handle(_a: &mut App, _hwnd: HWND, _msg: u32, _lp: LPARAM) -> Option<LRESULT> { None }
+
+#[cfg(windows)]
 pub unsafe fn add(hwnd: HWND) {
     if ICON.is_null() { ICON = make_icon(); }
     if TASKBAR_CREATED == 0 { TASKBAR_CREATED = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()); }
@@ -75,6 +114,7 @@ pub unsafe fn add(hwnd: HWND) {
     Shell_NotifyIconW(NIM_ADD, &d);
 }
 
+#[cfg(windows)]
 pub unsafe fn remove(hwnd: HWND) {
     let d = nid(hwnd);
     Shell_NotifyIconW(NIM_DELETE, &d);
@@ -107,6 +147,7 @@ pub unsafe fn set_hidden(a: &mut App, h: bool) {
 pub unsafe fn toggle(a: &mut App) { set_hidden(a, !HIDDEN); }
 
 /// 툴바 창 프로시저에서 먼저 처리. 처리했으면 Some
+#[cfg(windows)]
 pub unsafe fn handle(a: &mut App, hwnd: HWND, msg: u32, lp: LPARAM) -> Option<LRESULT> {
     if msg == TASKBAR_CREATED && msg != 0 { add(hwnd); return Some(0); }
     if msg != WM_TRAY { return None; }
@@ -119,6 +160,7 @@ pub unsafe fn handle(a: &mut App, hwnd: HWND, msg: u32, lp: LPARAM) -> Option<LR
     Some(0)
 }
 
+#[cfg(windows)]
 unsafe fn menu(a: &mut App, hwnd: HWND) {
     let m = CreatePopupMenu();
     let add_item = |id: usize, s: &str| { AppendMenuW(m, MF_STRING, id, wide(s).as_ptr()); };

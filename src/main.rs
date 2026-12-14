@@ -1,4 +1,6 @@
-﻿#![windows_subsystem = "windows"]
+﻿#![cfg_attr(windows, windows_subsystem = "windows")]
+// macOS판은 Windows 전용 기능(포인터 메시지·트레이·PDF 연동)을 아직 쓰지 않는다
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 //! Inkboard — 가벼운 화면 판서 앱 (EpicPen 대체)
 
 use std::ptr::{null, null_mut};
@@ -6,22 +8,21 @@ use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut, Rect, Stroke, StrokeDash,
     Transform,
 };
-use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::DataExchange::*;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Memory::*;
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::System::Threading::Sleep;
-use windows_sys::Win32::UI::HiDpi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use sys::*;
+
+mod sys;
+#[cfg(target_os = "macos")]
+mod mac;
 
 mod text;
 mod toast;
 mod diag;
 mod select;
 mod tray;
+#[cfg(windows)]
+mod pdf;
+#[cfg(target_os = "macos")]
+#[path = "pdf_mac.rs"]
 mod pdf;
 mod presenter;
 mod shortcuts;
@@ -584,6 +585,23 @@ fn primary_index(mons: &[RECT]) -> usize {
     mons.iter().position(|r| r.left == 0 && r.top == 0).unwrap_or(0)
 }
 
+#[cfg(target_os = "macos")]
+fn copy_to_clipboard(_owner: HWND, bgra: &[u8], w: i32, h: i32) -> bool {
+    let mut rgba = bgra.to_vec();
+    for c in rgba.chunks_exact_mut(4) { c.swap(0, 2); }
+    let mut out = vec![];
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let Ok(mut wr) = enc.write_header() else { return false };
+        if wr.write_image_data(&rgba).is_err() { return false; }
+    }
+    unsafe { copy_png(&out) }
+}
+
+#[cfg(windows)]
 fn copy_to_clipboard(owner: HWND, bgra: &[u8], w: i32, h: i32) -> bool {
     unsafe {
         let hdr = std::mem::size_of::<BITMAPINFOHEADER>();
@@ -626,12 +644,13 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 }
 
 unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut App) -> LRESULT {
-    use windows_sys::Win32::UI::Input::Pointer::*;
-    const PT_PEN: i32 = 3;
-    const PT_TOUCH: i32 = 2;
     match msg {
         // 펜/터치: 마우스 변환(길게 누르기 지연 등)을 거치지 않고 직접 처리
+        #[cfg(windows)]
         0x0245 | 0x0246 | 0x0247 => { // WM_POINTERUPDATE / DOWN / UP
+            use windows_sys::Win32::UI::Input::Pointer::*;
+            const PT_PEN: i32 = 3;
+            const PT_TOUCH: i32 = 2;
             let id = (wp & 0xffff) as u32;
             let mut ty: i32 = 0;
             GetPointerType(id, &mut ty as *mut i32 as *mut _);
@@ -710,8 +729,14 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
             if a.tape.playing.is_some() { a.tape.cancel_playback(); a.redraw_all(); }
             let from_pen = a.sub_pt.is_some();
             if FLY_PINNED { close_fly(a); }
-            let p = a.sub_pt.take().unwrap_or((lo(lp), hi(lp)));
+            let p = a.sub_pt.take().or_else(precise).unwrap_or((lo(lp), hi(lp)));
             DOWN_AT = Some((std::time::Instant::now(), from_pen));
+            // 펜 뒤쪽(지우개)으로 누르면 임시로 지우개 (macOS 태블릿)
+            #[cfg(target_os = "macos")]
+            if ERASER_TIP && a.tool != Tool::Eraser && a.tool != Tool::Cursor {
+                a.pen_eraser_restore = Some(a.tool);
+                a.tool = Tool::Eraser;
+            }
             text::commit_text(a);
             if a.tool == Tool::Select { SetCapture(hwnd); a.drawing = true; select::down(a, p); return 0; }
             if a.tool == Tool::Text { text::begin_text(a, p); return 0; }
@@ -734,7 +759,7 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
         WM_MOUSEMOVE => {
             if !a.drawing { return 0; }
             if a.sub_pt.is_none() && from_touch() { return 0; }
-            let mut p = a.sub_pt.take().unwrap_or((lo(lp), hi(lp)));
+            let mut p = a.sub_pt.take().or_else(precise).unwrap_or((lo(lp), hi(lp)));
             if a.tool == Tool::Eraser { erase_at(a, p); return 0; }
             if a.tool == Tool::Select { select::drag(a, p); return 0; }
             let shift = key_down(VK_SHIFT);
@@ -813,6 +838,8 @@ unsafe fn overlay_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, a: &mut Ap
                 a.shapes.push(std::rc::Rc::new(s));
             }
             a.eraser_pos = None;
+            #[cfg(target_os = "macos")]
+            if let Some(t) = a.pen_eraser_restore.take() { a.tool = t; }
             a.present();
             0
         }
@@ -1605,6 +1632,19 @@ fn pen_if_idle(a: &mut App) {
     if matches!(a.tool, Tool::Cursor | Tool::Eraser) { a.set_tool(a.pen_kind); }
 }
 
+#[cfg(target_os = "macos")]
+unsafe fn pick_custom_color(a: &mut App, i: usize) {
+    close_fly(a);
+    if let Some(c) = choose_color(a.palette[i]) {
+        a.palette[i] = c;
+        a.color = i;
+        save_palette(&a.palette);
+        pen_if_idle(a);
+    }
+    a.refresh_toolbar();
+}
+
+#[cfg(windows)]
 unsafe fn pick_custom_color(a: &mut App, i: usize) {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     static mut CUSTOM: [u32; 16] = [0x00ffffff; 16];
@@ -1647,7 +1687,7 @@ unsafe fn pick_update(a: &mut App, act: Act, x: f32, y: f32) {
 fn open_capture_folder() {
     let dir = capture_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    open_path(&dir);
 }
 
 unsafe fn track_leave(hwnd: HWND) {
@@ -1959,6 +1999,14 @@ fn capture_dir() -> std::path::PathBuf {
 }
 
 /// 설정 → PDF 열기: 내장 PDF 뷰어를 판서 모니터에 띄운다
+#[cfg(target_os = "macos")]
+unsafe fn open_pdf(a: &mut App) {
+    let Some(path) = choose_pdf("판서할 PDF를 고르세요") else { return };
+    pdf::open(a, &path);
+}
+
+/// 설정 → PDF 열기: 내장 PDF 뷰어를 판서 모니터에 띄운다
+#[cfg(windows)]
 unsafe fn open_pdf(a: &mut App) {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 1024];
@@ -1997,7 +2045,13 @@ unsafe fn pick_capture_dir(a: &mut App) {
     a.refresh_toolbar();
 }
 
+#[cfg(target_os = "macos")]
+fn modern_folder_picker(_owner: HWND, start: &std::path::Path) -> Option<String> {
+    choose_folder("캡처 저장 폴더 선택", start)
+}
+
 /// Windows 탐색기 스타일 폴더 선택 창 (IFileOpenDialog + FOS_PICKFOLDERS)
+#[cfg(windows)]
 fn modern_folder_picker(owner: HWND, start: &std::path::Path) -> Option<String> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
@@ -2077,6 +2131,7 @@ fn migrate_config() {
 }
 
 fn main() {
+    init_env();
     migrate_config();
     // Inkboard.exe --pdf [파일] : 내장 PDF 뷰어를 별도 창(프로세스)으로 실행
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2087,10 +2142,10 @@ fn main() {
     unsafe {
         // 이미 실행 중이면 종료
         let mname = wide("Local\\InkboardSingleInstance");
-        windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, mname.as_ptr());
+        CreateMutexW(null(), 0, mname.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS { return; }
 
-        windows_sys::Win32::System::Com::CoInitializeEx(null(), 0x2);
+        CoInitializeEx(null(), 0x2);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst = GetModuleHandleW(null());
 
@@ -2184,6 +2239,9 @@ fn main() {
 
         SetTimer(toolbar, lesson::TICK, 100, None);
         shortcuts::register(a);
+        // macOS: 캡처·확대에 필요한 화면 기록 권한을 처음 실행할 때 묻는다 (한 번만 뜬다)
+        #[cfg(target_os = "macos")]
+        screen_access();
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

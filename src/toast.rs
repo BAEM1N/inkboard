@@ -88,7 +88,7 @@ pub unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         WM_LBUTTONDOWN => {
             // 클릭하면 캡처 이미지 열기
             if let Some(p) = a.toast_path.clone() {
-                let _ = std::process::Command::new("explorer").arg(p).spawn();
+                open_path(&p);
             }
             hide(a);
             0

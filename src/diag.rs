@@ -28,6 +28,13 @@ pub unsafe fn init() {
     ON = true;
     let _ = std::fs::remove_file(log_path());
     log("=== diag start ===");
+    #[cfg(windows)]
+    hook();
+}
+
+#[cfg(windows)]
+unsafe fn hook() {
+
     for (i, m) in app().monitors.iter().enumerate() {
         log(&format!("monitor {} = {},{},{},{}{}", i + 1, m.left, m.top, m.right, m.bottom, if i == app().mon_idx { "  <- overlay" } else { "" }));
     }
@@ -35,6 +42,7 @@ pub unsafe fn init() {
     SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse), GetModuleHandleW(null()), 0);
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn ll_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 && ON {
         let m = &*(lp as *const MSLLHOOKSTRUCT);
@@ -53,7 +61,7 @@ unsafe extern "system" fn ll_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 /// 오버레이 창에 들어온 메시지 (펜 입력은 전부 기록)
-pub fn overlay_msg(msg: u32, wp: WPARAM, lp: LPARAM) {
+pub fn overlay_msg(msg: u32, #[allow(unused_variables)] wp: WPARAM, lp: LPARAM) {
     if !enabled() { return; }
     let name = match msg {
         0x0245 => "PUPDATE", 0x0246 => "PDOWN", 0x0247 => "PUP", 0x0249 => "PENTER",
@@ -64,6 +72,8 @@ pub fn overlay_msg(msg: u32, wp: WPARAM, lp: LPARAM) {
     let mut extra = String::new();
     unsafe {
         if (0x0245..=0x024C).contains(&msg) {
+            #[cfg(windows)]
+            {
             use windows_sys::Win32::UI::Input::Pointer::*;
             let id = (wp & 0xffff) as u32;
             let mut ty: i32 = 0;
@@ -85,6 +95,7 @@ pub fn overlay_msg(msg: u32, wp: WPARAM, lp: LPARAM) {
                 static mut N: u32 = 0;
                 N += 1;
                 if N % 25 != 1 { return; }
+            }
             }
         } else if msg == WM_MOUSEMOVE {
             let e = GetMessageExtraInfo() as u32;

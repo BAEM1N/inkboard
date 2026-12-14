@@ -4,9 +4,9 @@
 
 <h1 align="center">Inkboard</h1>
 
-<p align="center">Windows 강의·발표용 화면 판서 · PDF 필기 · GIF와 PNG 저장</p>
+<p align="center">Windows·macOS 강의·발표용 화면 판서 · PDF 필기 · GIF와 PNG 저장</p>
 
-Inkboard는 화면 위에 투명한 레이어를 띄워 PPT, PDF, 브라우저 등 **어떤 프로그램 위에서든** 펜으로 판서할 수 있게 해 주는 Windows 앱입니다.
+Inkboard는 화면 위에 투명한 레이어를 띄워 PPT, PDF, 브라우저 등 **어떤 프로그램 위에서든** 펜으로 판서할 수 있게 해 주는 Windows·macOS 앱입니다.
 일반 화면과 PDF에 필기하고, 스포트라이트와 확대 기능으로 강조하거나 전체화면에서 한국 시간과 카운트다운을 보여줄 수 있습니다.
 펜 태블릿(Windows Ink)의 고해상도 좌표를 직접 받아 부드럽게 그리고, 손바닥·손가락 터치는 무시합니다.
 
@@ -20,6 +20,21 @@ Windows 10·11 64비트에서 사용할 수 있습니다. 기존 버전이 실�
 | [포터블 EXE](https://github.com/BAEM1N/inkboard/releases/download/v1.1.4/Inkboard_Portable_1.1.4.exe) | 설치 없이 파일 하나를 실행합니다. 설정과 PDF 판서는 Windows 사용자 계정에 저장됩니다. |
 
 두 파일 모두 코드 서명이 없어 Windows에서 경고가 표시될 수 있습니다. [릴리스 페이지](https://github.com/BAEM1N/inkboard/releases/tag/v1.1.4)에서 파일 이름과 SHA-256 체크섬을 확인하세요.
+
+## macOS판 (미리 보기)
+
+같은 소스에서 macOS판도 만듭니다. macOS 12.3 이상에서 실행되며, 아직 배포 파일은 없어 직접 빌드해야 합니다(아래 [빌드](#빌드) 참고). 기능은 Windows판과 같고, 차이는 아래와 같습니다.
+
+| 기능 | macOS판 |
+|---|---|
+| 단축키 | Windows의 `Ctrl`·`Alt`·`Shift`는 Mac의 `⌃ Control`·`⌥ Option`·`⇧ Shift`입니다. 단축키 설정 창에서는 `⌘ Command` 조합도 쓸 수 있습니다 |
+| 캡처, 돋보기, 전체 화면 확대 | **시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹화**에서 Inkboard를 허용해야 합니다 |
+| 알림 영역 아이콘 | 메뉴 막대에 나옵니다 |
+| 텍스트 입력 | 글자를 입력하는 동안 Inkboard가 앞으로 나오고, 입력을 마치면 원래 앱으로 돌아갑니다 |
+| 내장 PDF 뷰어 | macOS 내장 PDF 엔진으로 그립니다. 전체 화면은 `F5`·`F11`·`⌃⌘F`·두 번 클릭, 열기는 `⌘O`입니다 |
+
+macOS 설정은 `~/Library/Application Support/Inkboard`에, 캡처는 `~/Pictures/Inkboard`에 저장됩니다.
+코드 서명이 없는 앱이라 처음 열 때 Finder에서 앱을 Control-클릭 → **열기**를 선택해야 합니다.
 
 ## 1.1.4 변경 사항
 
@@ -191,9 +206,20 @@ pwsh -File installer\build.ps1 -Version 1.1.4
 
 아이콘 다시 만들기: `cargo run --release --bin mkicon`
 
+macOS (Xcode Command Line Tools와 Rust 필요):
+
+```sh
+cargo test --locked
+installer/macos/build.sh              # dist/Inkboard.app, dist/Inkboard_macOS_<버전>.zip
+installer/macos/build.sh --universal  # Apple Silicon + Intel 겸용
+installer/macos/make-cert.sh          # 한 번만: 이 Mac 전용 서명 인증서 (다시 빌드해도 macOS 권한 유지)
+```
+
+macOS판은 Win32 함수와 같은 이름을 AppKit으로 구현한 층(`src/mac`)을 통해 공용 코드를 그대로 씁니다. 플랫폼 선택은 `src/sys.rs`에 있습니다.
+
 ## 설정 파일
 
-`%APPDATA%\Inkboard`에 팔레트, 모니터, 글꼴, 캡처 폴더와 기본 방식, GIF 저장, 도형 보정, PDF 연동, 툴바 크기가 저장됩니다.
+`%APPDATA%\Inkboard`(macOS는 `~/Library/Application Support/Inkboard`)에 팔레트, 모니터, 글꼴, 캡처 폴더와 기본 방식, GIF 저장, 도형 보정, PDF 연동, 툴바 크기가 저장됩니다.
 기본 저장 위치는 `사진\Inkboard`입니다. 녹화 중 캡처하면 `2026-12-08 153012.png`와 `2026-12-08 153012.gif`가 함께 생깁니다. 이름이 겹치면 두 파일에 같은 번호를 붙입니다.
 
 ## 라이선스

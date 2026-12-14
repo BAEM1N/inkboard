@@ -63,6 +63,49 @@ impl View {
         }
     }
 }
+/// 판서 모니터 가운데를 덮는 맨 앞 창이 PDF 뷰어면 그 쪽 위치 (macOS: 뷰어가 알린 상태 + 창 목록)
+#[cfg(target_os = "macos")]
+unsafe fn current(a: &App) -> Option<View> {
+    if a.pages.disabled { return None; }
+    let list = pdf::published();
+    if list.is_empty() { return None; }
+    let m = a.monitors[a.mon_idx];
+    let centre = POINT { x: m.left + (m.right - m.left) / 2, y: m.top + (m.bottom - m.top) / 2 };
+    let (pid, wid, b) = front_window_at(centre)?;
+    let v = list.iter().find(|v| v.pid == pid && v.wid == wid)?;
+    let s = scale();
+    let (x, y) = (b.left + (v.x * s).round() as i32, b.top + (v.y * s).round() as i32);
+    let (w, h) = ((v.w * s).round() as i32, (v.h * s).round() as i32);
+    if w <= 0 || x >= m.right || y >= m.bottom || x + w <= m.left || y + h <= m.top { return None; }
+    Some(View { id: v.id, page: v.page, x: x - m.left, y: y - m.top, w })
+}
+
+// ── PDF 뷰어가 파일마다 마지막으로 본 쪽 (두 플랫폼 공통) ──
+fn pos_file() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Inkboard").join("pdf_pages.txt")
+}
+#[allow(dead_code)]
+pub fn pdf_pos_load(path: &str) -> u32 {
+    fs::read_to_string(pos_file()).ok()
+        .and_then(|s| s.lines().find_map(|l| {
+            let (p, n) = l.rsplit_once('\t')?;
+            if p.eq_ignore_ascii_case(path) { n.parse().ok() } else { None }
+        }))
+        .unwrap_or(0)
+}
+#[allow(dead_code)]
+pub fn pdf_pos_save(path: &str, page: u32) {
+    if path.is_empty() { return; }
+    let f = pos_file();
+    let mut lines: Vec<String> = fs::read_to_string(&f).unwrap_or_default().lines()
+        .filter(|l| l.rsplit_once('\t').map_or(false, |(p, _)| !p.eq_ignore_ascii_case(path)))
+        .map(String::from).collect();
+    lines.push(format!("{path}\t{page}"));
+    let start = lines.len().saturating_sub(200); // 최근 200개 파일만
+    if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
+    let _ = fs::write(f, lines[start..].join("\n"));
+}
+#[cfg(windows)]
 unsafe fn current(a: &App) -> Option<View> {
     if a.pages.disabled || FindWindowW(windows_sys::core::w!("InkboardPdf"), null()).is_null() {
         return None;

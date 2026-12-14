@@ -1,5 +1,6 @@
 //! Cursor-anchored, click-through presentation windows on the ink monitor.
 use crate::*;
+#[cfg(windows)]
 use windows_sys::Win32::UI::Magnification::*;
 
 pub const TIMER: usize = 33;
@@ -31,6 +32,7 @@ fn source(start: i32, end: i32, cursor: i32, factor: f32) -> (i32, i32) {
     (left, left + width)
 }
 
+#[cfg(windows)]
 unsafe fn region(hwnd: HWND, r: HRGN) -> bool {
     if r.is_null() {
         return false;
@@ -118,6 +120,7 @@ impl Presenter {
             _ => {}
         }
     }
+    #[cfg(windows)]
     unsafe fn create(&mut self, a: &App) -> bool {
         let class = wide("InkboardPresentation");
         let instance = GetModuleHandleW(null());
@@ -223,6 +226,7 @@ impl Presenter {
         }
         self.last = None;
     }
+    #[cfg(windows)]
     unsafe fn frame(&mut self, a: &App) -> bool {
         let m = a.monitors[a.mon_idx];
         let mut p: POINT = std::mem::zeroed();
@@ -310,6 +314,7 @@ impl Presenter {
 
         true
     }
+    #[cfg(windows)]
     pub unsafe fn destroy(&mut self) {
         if !self.host.is_null() {
             DestroyWindow(self.host);
@@ -318,6 +323,81 @@ impl Presenter {
         if !self.shade.is_null() {
             DestroyWindow(self.shade);
         }
+        *self = Self::default();
+    }
+}
+
+/// macOS: 스포트라이트는 구멍 뚫린 반투명 레이어, 확대는 ScreenCaptureKit 화면을 잘라 늘린 창
+#[cfg(target_os = "macos")]
+impl Presenter {
+    unsafe fn popup() -> HWND {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            wide("InkboardPresentation").as_ptr(), null(), WS_POPUP, 0, 0, 1, 1,
+            null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+        )
+    }
+    unsafe fn create(&mut self, a: &App) -> bool {
+        if self.shade.is_null() { self.shade = Self::popup(); }
+        if self.shade.is_null() { return false; }
+        if self.zoom == Zoom::Off || !self.host.is_null() { return true; }
+        self.host = Self::popup();
+        let m = a.monitors[a.mon_idx];
+        if self.host.is_null() || !zoom_start(m, &[a.overlay]) {
+            if !self.host.is_null() { DestroyWindow(self.host); }
+            self.host = null_mut();
+            return false;
+        }
+        true
+    }
+    unsafe fn frame(&mut self, a: &App) -> bool {
+        let m = a.monitors[a.mon_idx];
+        let mut p: POINT = std::mem::zeroed();
+        if GetCursorPos(&mut p) == 0 || PtInRect(&m, p) == 0 {
+            if self.last.is_some() { self.hide(); }
+            return true;
+        }
+        let (x, y) = (p.x, p.y);
+        let r = (140 + self.radius * 20) * GetDpiForWindow(a.toolbar).max(96) as i32 / 96;
+        let key = (x, y, r);
+        if self.spot && self.last != Some(key) {
+            let (w, h) = (m.right - m.left, m.bottom - m.top);
+            let Some(mut pix) = Pixmap::new(w as u32, h as u32) else { return false };
+            pix.fill(Color::from_rgba8(0, 0, 0, 166));
+            if let Some(c) = PathBuilder::from_circle((x - m.left) as f32, (y - m.top) as f32, r as f32) {
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.blend_mode = tiny_skia::BlendMode::Clear;
+                pix.fill_path(&c, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            upload(self.shade, &pix, Some(POINT { x: m.left, y: m.top }));
+            if self.last.is_none() { ShowWindow(self.shade, SW_SHOWNOACTIVATE); }
+        }
+        if self.zoom != Zoom::Off && !self.host.is_null() {
+            let z = self.factor();
+            let (win, src) = if self.zoom == Zoom::Lens {
+                // 원은 항상 커서 중심, 보여 줄 부분은 모니터 안으로 밀어 넣는다
+                let half = (r as f32 / z).round() as i32;
+                let sx = (x - half).clamp(m.left, (m.right - 2 * half).max(m.left));
+                let sy = (y - half).clamp(m.top, (m.bottom - 2 * half).max(m.top));
+                (RECT { left: x - r, top: y - r, right: x + r, bottom: y + r },
+                 RECT { left: sx, top: sy, right: sx + 2 * half, bottom: sy + 2 * half })
+            } else {
+                let (left, right) = source(m.left, m.right, x, z);
+                let (top, bottom) = source(m.top, m.bottom, y, z);
+                (m, RECT { left, top, right, bottom })
+            };
+            if let Some(img) = zoom_crop(src, m) {
+                show_scaled(self.host, img, win, self.zoom == Zoom::Lens);
+                if IsWindowVisible(self.host) == 0 { ShowWindow(self.host, SW_SHOWNOACTIVATE); }
+            }
+        }
+        self.last = Some(key);
+        true
+    }
+    pub unsafe fn destroy(&mut self) {
+        zoom_stop();
+        for w in [self.host, self.shade] { if !w.is_null() { DestroyWindow(w); } }
         *self = Self::default();
     }
 }
@@ -340,7 +420,11 @@ pub unsafe fn command(a: &mut App, id: i32) {
         fx.destroy();
         MessageBoxW(
             a.toolbar,
-            wide("화면 효과를 시작할 수 없습니다. Windows 확대 기능과 디스플레이를 확인하세요.")
+            wide(if cfg!(target_os = "macos") {
+                "화면 효과를 시작할 수 없습니다.\n확대 기능은 화면 기록 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹화에서 Inkboard를 켜고 다시 시도하세요."
+            } else {
+                "화면 효과를 시작할 수 없습니다. Windows 확대 기능과 디스플레이를 확인하세요."
+            })
                 .as_ptr(),
             wide("Inkboard").as_ptr(),
             MB_ICONWARNING,

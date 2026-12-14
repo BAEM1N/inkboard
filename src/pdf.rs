@@ -219,32 +219,8 @@ fn decode_bmp(b: &[u8]) -> Option<Page> {
     Some(Page { w, h: ah, bgra: out })
 }
 
-// ───────────────────────── 페이지 위치 기억 ─────────────────────────
-
-fn pos_file() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Inkboard").join("pdf_pages.txt")
-}
-
-fn load_pos(path: &str) -> u32 {
-    std::fs::read_to_string(pos_file()).ok()
-        .and_then(|s| s.lines().find_map(|l| {
-            let (p, n) = l.rsplit_once('\t')?;
-            if p.eq_ignore_ascii_case(path) { n.parse().ok() } else { None }
-        }))
-        .unwrap_or(0)
-}
-
-fn save_pos(path: &str, page: u32) {
-    if path.is_empty() { return; }
-    let f = pos_file();
-    let mut lines: Vec<String> = std::fs::read_to_string(&f).unwrap_or_default().lines()
-        .filter(|l| l.rsplit_once('\t').map_or(false, |(p, _)| !p.eq_ignore_ascii_case(path)))
-        .map(String::from).collect();
-    lines.push(format!("{path}\t{page}"));
-    let start = lines.len().saturating_sub(200); // 최근 200개 파일만
-    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    let _ = std::fs::write(f, lines[start..].join("\n"));
-}
+// 페이지 위치 기억은 pages.rs (두 플랫폼 공통)
+use crate::pages::{pdf_pos_load as load_pos, pdf_pos_save as save_pos};
 
 // ───────────────────────── 화면 ─────────────────────────
 
