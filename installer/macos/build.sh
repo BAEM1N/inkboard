@@ -3,7 +3,7 @@
 # 사용: installer/macos/build.sh [--universal]
 set -eu
 cd "$(dirname "$0")/../.."
-VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VER=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
 if [ "${1:-}" = "--universal" ]; then
   cargo build --release --target aarch64-apple-darwin
   cargo build --release --target x86_64-apple-darwin
