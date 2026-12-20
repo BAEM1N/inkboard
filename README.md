@@ -12,7 +12,7 @@ Inkboard는 화면 위에 투명한 레이어를 띄워 PPT, PDF, 브라우저 �
 
 ## Inkboard 1.2.0 다운로드
 
-Windows 10·11 64비트와 macOS 12.3 이상(Apple Silicon·Intel)에서 사용할 수 있습니다. 기존 버전이 실행 중이면 Inkboard를 종료한 뒤 업데이트하세요.
+Windows 10·11 64비트와 macOS 12.3 이상(Apple Silicon·Intel)에서 사용할 수 있습니다. 일반 화면에 남아 있는 판서는 먼저 캡처하고, 실행 중인 Inkboard를 종료한 뒤 업데이트하세요.
 
 | 다운로드 | 사용 방법 |
 |---|---|
@@ -20,7 +20,29 @@ Windows 10·11 64비트와 macOS 12.3 이상(Apple Silicon·Intel)에서 사용�
 | [Windows 포터블 EXE](https://github.com/BAEM1N/inkboard/releases/download/v1.2.0/Inkboard_Portable_1.2.0.exe) | 설치 없이 파일 하나를 실행합니다. 설정과 PDF 판서는 Windows 사용자 계정에 저장됩니다. |
 | [macOS 앱 (zip)](https://github.com/BAEM1N/inkboard/releases/download/v1.2.0/Inkboard_macOS_1.2.0.zip) | 압축을 풀고 `Inkboard.app`을 응용 프로그램 폴더로 옮깁니다. |
 
-모든 파일은 코드 서명(공증)이 없어 처음 실행할 때 경고가 표시될 수 있습니다. [릴리스 페이지](https://github.com/BAEM1N/inkboard/releases/tag/v1.2.0)에서 파일 이름과 SHA-256 체크섬을 확인하세요.
+**Windows에서 바로 실행하려면** 포터블 EXE를 바탕화면에 저장하고 더블클릭하세요. 기존 설치본의 바로가기가 있다면 파일 이름이 `Inkboard_Portable_1.2.0.exe`인 파일을 선택하세요. 설치형과 포터블은 같은 Windows 계정의 설정과 PDF 판서를 공유합니다.
+
+Windows 실행 파일은 코드 서명이 없고 macOS 앱은 공증을 받지 않아 처음 열 때 경고가 표시될 수 있습니다. [최신 릴리스](https://github.com/BAEM1N/inkboard/releases/latest)에서 배포 파일을 확인할 수 있습니다.
+
+<details>
+<summary>다운로드한 파일의 SHA-256 확인하기</summary>
+
+다운로드한 파일이 있는 폴더에서 아래 명령을 실행하고, 결과를 [1.2.0 체크섬 목록](https://github.com/BAEM1N/inkboard/releases/download/v1.2.0/SHA256SUMS.txt)의 같은 파일명 옆 값과 대조하세요. 값이 다르면 파일을 실행하지 마세요.
+
+Windows PowerShell에서 받은 파일에 맞는 명령을 사용하세요.
+
+```powershell
+Get-FileHash .\Inkboard_Portable_1.2.0.exe -Algorithm SHA256 | Format-List Hash
+Get-FileHash .\Inkboard_Setup_1.2.0.exe -Algorithm SHA256 | Format-List Hash
+```
+
+macOS 터미널에서는 압축을 풀기 전에 확인하세요.
+
+```sh
+shasum -a 256 Inkboard_macOS_1.2.0.zip
+```
+
+</details>
 
 ## macOS판
 
