@@ -1,0 +1,34 @@
+# docs를 고쳐 main에 올리면 위키에 반영한다. 위키에서 직접 고치면 docs 내용으로 되돌린다.
+name: 위키
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'tools/wiki.py', '.github/workflows/wiki.yml']
+  gollum:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: wiki
+jobs:
+  wiki:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: docs를 위키로
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/wiki.py
+          if ! git clone -q "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.wiki.git" /tmp/wiki; then
+            echo "::warning::위키에 첫 페이지가 없습니다. 웹에서 한 번 만들면 자동으로 채워집니다."
+            exit 0
+          fi
+          python3 tools/wiki.py /tmp/wiki
+          cd /tmp/wiki
+          git add -A
+          git diff --cached --quiet && exit 0
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "docs 반영 ${GITHUB_SHA:0:7}"
+          git push -q
