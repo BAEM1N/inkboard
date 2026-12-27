@@ -476,6 +476,7 @@ pub unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     // 주소가 나오면 패널이 길어지므로 다시 연다
                     Act::ShareOn => { share::toggle(a); close_fly(a); pin_fly_at(a, Fly::Share, Act::More); return 0; }
                     Act::ShareCopy => share::copy(a),
+                    Act::ShareBig => { close_fly(a); time_screen::guide(a); return 0; }
                     Act::Shortcuts => { close_fly(a); presenter::command(a, 22); shortcuts::open(a); return 0; }
                     Act::DefaultShot(area) => { a.lesson.area = area; lesson::save_options(a); }
                     Act::Lesson(id) => { lesson::command(a, id); return 0; }

@@ -1,4 +1,4 @@
-//! 화면 전체를 덮는 시계와 카운트다운. 남은 시간은 PC 시계가 바뀌어도 흔들리지 않게 재고, 시계는 한국 시간이다.
+//! 화면 전체를 덮는 시계와 카운트다운, 화면 공유 안내(QR 코드와 주소). 위쪽을 누르면 문구를 쓸 수 있다. 남은 시간은 PC 시계가 바뀌어도 흔들리지 않게 재고, 시계는 한국 시간이다.
 use crate::*;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -8,12 +8,17 @@ enum Mode {
     Closed,
     Clock,
     Timer,
+    /// 화면 공유 안내
+    Guide,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
     Clock,
     Timer,
+    Guide,
     Close,
+    /// 위쪽 문구를 고친다
+    Note,
     Minutes,
     Seconds,
     Adjust(i32),
@@ -32,7 +37,27 @@ pub struct TimeScreen {
     digits: u8,
     last: String,
     hits: Vec<(Rect, Action)>,
+    notes: Notes,
+    /// 문구를 쓰는 상자
+    pub note_win: HWND,
+    note_edit: HWND,
+    note_font: HFONT,
+    note_brush: HBRUSH,
+    /// 마우스가 움직인 때와 자리. 문구가 비었으면 잠깐만 쓸 자리를 알려 준다
+    moved: Option<Instant>,
+    mouse: (f32, f32),
 }
+const FILE: &str = "screen_notes.json";
+const BACK: [u8; 3] = [15, 19, 27];
+const INK: [u8; 3] = [235, 239, 247];
+
+/// 시계와 타이머가 함께 쓰는 문구, 공유 안내에 쓰는 과정명
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Notes { time: String, guide: String }
+
+/// 문구 자리의 가운데 높이, 글자 크기, 칸의 높이. 화면 가운데가 기준이고 세로 760이 화면 높이다
+fn note_place(guide: bool) -> (f32, f32, f32) { if guide { (-292., 64., 140.) } else { (-265., 56., 150.) } }
 fn kst(unix: u64) -> String {
     let s = (unix + 9 * 3600) % 86400;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -45,6 +70,7 @@ impl TimeScreen {
         Self {
             preset: 300,
             left: Duration::from_secs(300),
+            notes: config::read(FILE).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -104,6 +130,10 @@ impl TimeScreen {
                 self.mode = Mode::Timer;
                 self.focus = None;
             }
+            Action::Guide => {
+                self.mode = Mode::Guide;
+                self.focus = None;
+            }
             Action::Close => {
                 self.mode = Mode::Closed;
                 self.focus = None;
@@ -134,18 +164,39 @@ impl TimeScreen {
             .find(|(r, _)| x >= r.left() && x < r.right() && y >= r.top() && y < r.bottom())
             .map(|p| p.1)
     }
-    /// 글자 없이 숫자와 아이콘만 그린다.
-    fn draw(&mut self, w: f32, h: f32, secs: u64, value: &str) -> Pixmap {
+    fn note(&mut self) -> &mut String { if self.mode == Mode::Guide { &mut self.notes.guide } else { &mut self.notes.time } }
+
+    /// 문구가 비어 있고 마우스가 막 움직였으면 쓸 자리를 알려 준다
+    fn hint(&mut self) -> bool { self.note_win.is_null() && self.note().is_empty() && self.moved.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) }
+
+    /// 문구, 숫자, 아이콘만 그린다. 공유 안내에는 `share`의 QR 코드와 주소를 넣는다.
+    fn draw(&mut self, w: f32, h: f32, secs: u64, value: &str, share: &share::Share) -> Pixmap {
         let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
-        pix.fill(bgra([15, 19, 27], 255));
+        pix.fill(bgra(BACK, 255));
         let mut pm = pix.as_mut();
         let scale = (w / 1100.).min(h / 760.);
         let (x, y) = (w * 0.5, h * 0.5);
-        let normal = [235, 239, 247];
+        let normal = INK;
         let muted = [162, 175, 199];
         let blue = [157, 184, 255];
         let panel = [35, 43, 57];
         self.hits.clear();
+        let (dy, px, tall) = note_place(self.mode == Mode::Guide);
+        let (note, hint) = (self.note().clone(), self.hint());
+        self.hits.push((Rect::from_xywh(w * 0.05, y + (dy - tall / 2.) * scale, w * 0.9, tall * scale).unwrap(), Action::Note));
+        if !note.is_empty() && self.note_win.is_null() {
+            text::draw_lines(&mut pm, &note, (x, y + dy * scale), px * scale, (w * 0.9, tall * scale), normal);
+        } else if hint {
+            let label = if self.mode == Mode::Guide { "여기를 눌러 과정명 입력" } else { "여기를 눌러 문구 입력" };
+            text::draw_ui(&mut pm, label, x, y + dy * scale, 24. * scale, 0.5, [107, 118, 138]);
+        }
+        if self.mode == Mode::Guide {
+            let size = 370. * scale;
+            share.draw_qr(&mut pm, (x - size / 2., y - size / 2. - 5. * scale, size), 16. * scale);
+            text::draw_ui(&mut pm, value, x, y + 235. * scale, 56. * scale, 0.5, normal);
+            text::draw_ui(&mut pm, "휴대전화로 찍거나 브라우저에 주소를 입력하면 이 화면이 보입니다", x, y + 300. * scale, 23. * scale, 0.5, muted);
+            return pix;
+        }
         if !self.timer() {
             text::draw_str_center(&mut pm, value, x, y, 230. * scale, normal);
             return pix;
@@ -219,7 +270,7 @@ impl TimeScreen {
         ));
         pix
     }
-    unsafe fn paint(&mut self, m: RECT, force: bool) {
+    unsafe fn paint(&mut self, m: RECT, share: &share::Share, force: bool) {
         if !self.open() {
             return;
         }
@@ -229,7 +280,9 @@ impl TimeScreen {
             self.left = Duration::ZERO;
             self.since = None;
         }
-        let value = if self.timer() {
+        let value = if self.mode == Mode::Guide {
+            share.url().to_string()
+        } else if self.timer() {
             format!("{:02}:{:02}", secs / 60, secs % 60)
         } else {
             kst(SystemTime::now()
@@ -237,11 +290,12 @@ impl TimeScreen {
                 .unwrap_or_default()
                 .as_secs())
         };
-        if !force && value == self.last {
+        let key = format!("{value}{}", self.hint());
+        if !force && key == self.last {
             return;
         }
-        self.last = value.clone();
-        let pix = self.draw(w, h, secs, &value);
+        self.last = key;
+        let pix = self.draw(w, h, secs, &value, share);
         upload(
             self.hwnd,
             &pix,
@@ -253,11 +307,19 @@ impl TimeScreen {
     }
 }
 pub unsafe fn tick(a: &mut App) {
-    a.time.paint(a.monitors[a.mon_idx], false);
+    // 공유를 껐으면 안내도 닫는다
+    if a.time.mode == Mode::Guide && !a.share.on() { return apply(a, Action::Close); }
+    a.time.paint(a.monitors[a.mon_idx], &a.share, false);
+}
+/// 화면 공유의 QR 코드와 주소를 전체 화면으로 보여 준다.
+pub unsafe fn guide(a: &mut App) {
+    a.time.moved = Some(Instant::now());
+    apply(a, Action::Guide);
 }
 /// 판서 화면이 바뀌면 그 화면으로 따라간다.
 pub unsafe fn follow(a: &mut App) {
-    a.time.paint(a.monitors[a.mon_idx], true);
+    end_note(a);
+    a.time.paint(a.monitors[a.mon_idx], &a.share, true);
 }
 pub unsafe fn command(a: &mut App, id: i32) {
     let timer = a.time.timer();
@@ -268,13 +330,15 @@ pub unsafe fn command(a: &mut App, id: i32) {
         27 => Action::Timer,
         28 => Action::Start,
         0 => Action::Close,
-        _ if !a.time.open() => Action::Clock,
+        _ if !a.time.open() || a.time.mode == Mode::Guide => Action::Clock,
         _ if timer => Action::Close,
         _ => Action::Timer,
     };
     apply(a, action);
 }
 unsafe fn apply(a: &mut App, action: Action) {
+    end_note(a);
+    if action == Action::Note { return begin_note(a); }
     close_fly(a);
     a.settle();
     let was = a.time.open();
@@ -296,7 +360,7 @@ unsafe fn apply(a: &mut App, action: Action) {
     }
     a.time.act(action);
     if a.time.open() {
-        a.time.paint(a.monitors[a.mon_idx], true);
+        a.time.paint(a.monitors[a.mon_idx], &a.share, true);
         if !was {
             take_keys();
             ShowWindow(a.time.hwnd, SW_SHOW);
@@ -312,8 +376,82 @@ unsafe fn apply(a: &mut App, action: Action) {
     }
     a.refresh_toolbar();
 }
+// ───────────── 문구 쓰기 ─────────────
+
+/// 문구 자리에 입력 상자를 띄운다. Enter는 줄바꿈이고 Esc를 누르거나 바깥을 누르면 끝난다.
+unsafe fn begin_note(a: &mut App) {
+    let t = &mut a.time;
+    let m = a.monitors[a.mon_idx];
+    let (w, h) = ((m.right - m.left) as f32, (m.bottom - m.top) as f32);
+    let scale = (w / 1100.).min(h / 760.);
+    let (dy, px, tall) = note_place(t.mode == Mode::Guide);
+    let (bw, bh) = ((w * 0.8) as i32, (tall * scale) as i32);
+    let win = window::create("InkboardNoteBox", "", note_proc, IDC_IBEAM, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, t.hwnd);
+    if win.is_null() { return; }
+    SetWindowPos(win, null_mut(), m.left + (w as i32 - bw) / 2, m.top + (h / 2. + (dy - tall / 2.) * scale) as i32, bw, bh, SWP_NOACTIVATE | SWP_NOZORDER);
+    let edit = CreateWindowExW(
+        0, wide("EDIT").as_ptr(), null(),
+        WS_CHILD | WS_VISIBLE | (ES_CENTER | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+        2, 2, bw - 4, bh - 4, win, null_mut(), GetModuleHandleW(null()), null(),
+    );
+    t.note_font = CreateFontW(-((px * 0.8 * scale) as i32), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(&text::current_face()).as_ptr());
+    t.note_brush = CreateSolidBrush(rgb(BACK[0], BACK[1], BACK[2]));
+    (t.note_win, t.note_edit) = (win, edit);
+    SendMessageW(edit, WM_SETFONT, t.note_font as WPARAM, 1);
+    SetWindowTextW(edit, wide(&t.note().replace('\n', "\r\n")).as_ptr());
+    SendMessageW(edit, 0x00B1 /* EM_SETSEL */, i32::MAX as WPARAM, i32::MAX as LPARAM);
+    text::hook(edit);
+    t.paint(m, &a.share, true);
+    ShowWindow(win, SW_SHOW);
+    SetForegroundWindow(win);
+    SetFocus(edit);
+}
+
+/// 쓰던 문구를 저장하고 상자를 닫는다.
+unsafe fn end_note(a: &mut App) {
+    let t = &mut a.time;
+    if t.note_win.is_null() { return; }
+    let text = text::get_text(t.note_edit).trim().to_string();
+    let win = std::mem::replace(&mut t.note_win, null_mut());
+    t.note_edit = null_mut();
+    SetFocus(t.hwnd);
+    DestroyWindow(win);
+    DeleteObject(std::mem::replace(&mut t.note_font, null_mut()));
+    DeleteObject(std::mem::replace(&mut t.note_brush, null_mut()));
+    if *t.note() != text {
+        *t.note() = text;
+        config::save(FILE, serde_json::to_vec(&t.notes).unwrap_or_default());
+    }
+    t.moved = None;
+    t.paint(a.monitors[a.mon_idx], &a.share, true);
+}
+
+unsafe extern "system" fn note_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if !has_app() || app().time.note_win != hwnd { return DefWindowProcW(hwnd, msg, w, l); }
+    let a = app();
+    match msg {
+        WM_CTLCOLOREDIT => {
+            SetTextColor(w as HDC, rgb(INK[0], INK[1], INK[2]));
+            SetBkColor(w as HDC, rgb(BACK[0], BACK[1], BACK[2]));
+            a.time.note_brush as LRESULT
+        }
+        WM_ERASEBKGND => {
+            // 파란 테두리
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut r);
+            let b = CreateSolidBrush(rgb(0x4f, 0x7c, 0xff));
+            FillRect(w as HDC, &r, b);
+            DeleteObject(b);
+            1
+        }
+        WM_COMMAND => { if (w >> 16) & 0xffff == 0x0200 { PostMessageW(hwnd, text::WM_COMMIT, 0, 0); } 0 } // EN_KILLFOCUS
+        text::WM_COMMIT => { end_note(a); 0 }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if !has_app() || !matches!(msg, WM_CLOSE | WM_LBUTTONDOWN | WM_KEYDOWN | WM_SETCURSOR | WM_ACTIVATE) {
+    if !has_app() || !matches!(msg, WM_CLOSE | WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_KEYDOWN | WM_SETCURSOR | WM_ACTIVATE) {
         return DefWindowProcW(hwnd, msg, w, l);
     }
     let a = app();
@@ -338,6 +476,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 },
             ));
             return 1;
+        }
+        WM_MOUSEMOVE => {
+            // 창이 새로 그려져도 같은 자리의 이동 메시지가 온다
+            if std::mem::replace(&mut state.mouse, (lo(l), hi(l))) != (lo(l), hi(l)) { state.moved = Some(Instant::now()); }
         }
         WM_LBUTTONDOWN => {
             if let Some(action) = state.find(lo(l), hi(l)) {
@@ -389,7 +531,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 0x60..=0x69 => state.digit((key - 0x60) as u32),
                 _ => return 0,
             }
-            state.paint(a.monitors[a.mon_idx], true);
+            state.paint(a.monitors[a.mon_idx], &a.share, true);
         }
         _ => {}
     }
@@ -436,13 +578,21 @@ mod tests {
         let dir = std::env::var("INKBOARD_SHOTS").ok();
         let shot = |t: &mut TimeScreen, name: &str, value: &str| {
             let secs = rounded(t.remaining());
-            let mut pix = t.draw(1280., 720., secs, value);
+            let mut pix = t.draw(1280., 720., secs, value, &share::Share::sample(0));
             for p in pix.data_mut().chunks_exact_mut(4) { p.swap(0, 2); }
             if let Some(d) = &dir { pix.save_png(format!("{d}/{name}.png")).unwrap(); }
         };
         t.act(Action::Clock);
         shot(&mut t, "clock", "11:20:35");
-        assert!(t.hits.is_empty());
+        assert_eq!((t.find(640., 100.), t.find(640., 400.)), (Some(Action::Note), None));
+        t.moved = Some(Instant::now());
+        shot(&mut t, "clock_hint", "11:20:35");
+        t.notes = Notes { time: "쉬는 시간\n10시 50분에 다시 시작합니다".into(), guide: "생성형 AI 실습 과정\n오전 9시에 시작합니다".into() };
+        shot(&mut t, "clock_note", "11:20:35");
+        t.act(Action::Guide);
+        shot(&mut t, "guide", "http://192.168.0.24:48420");
+        t.notes.guide = "아주 긴 과정명도 화면 밖으로 나가지 않고 줄어든다 ".repeat(4);
+        shot(&mut t, "guide_long", "http://192.168.0.24:48420");
         t.act(Action::Timer);
         shot(&mut t, "set", "05:00");
         assert_eq!(t.find(640., 611.), Some(Action::Start));

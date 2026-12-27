@@ -246,7 +246,7 @@ fn level_for(class: &str) -> isize {
     match class {
         "InkboardOverlay" => base,
         "InkboardToolbar" | "InkboardFlyout" | "InkboardToast" => base + 2,
-        "InkboardRegion" => base + 3,
+        "InkboardRegion" | "InkboardNoteBox" => base + 3,
         _ => base + 1,
     }
 }
@@ -332,6 +332,11 @@ pub unsafe fn CreateWindowExW(ex: u32, class: PCWSTR, _title: PCWSTR, style: u32
                 let _: () = msg_send![tv, setAutomaticSpellingCorrectionEnabled: false];
                 let _: () = msg_send![tv, setContinuousSpellCheckingEnabled: false];
                 let _: () = msg_send![tv, setTextContainerInset: NSSize::new(1.0, 1.0)];
+                if style & ES_CENTER as u32 != 0 {
+                    // NSTextAlignmentCenter의 값이 Apple Silicon과 Intel에서 다르다
+                    let center: isize = if cfg!(target_arch = "x86_64") { 2 } else { 1 };
+                    let _: () = msg_send![tv, setAlignment: center];
+                }
                 let _: () = msg_send![pw.view, addSubview: tv];
                 wv.view = tv;
             }

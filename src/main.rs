@@ -96,7 +96,7 @@ enum Act {
     LineGroup, ShapeGroup, SizeBtn, ColorBtn, More, BoardGroup, PickFolder,
     PenGroup, Sv, Hue, FontPick, FontMenu, FontChoice(usize), Back, OpenPdf, Shortcuts, DefaultShot(bool), Lesson(i32), Effect(i32), UiScale(usize),
     /// 깔려 있는 글꼴과 그 목록의 쪽 넘기기(0은 쪽 번호)
-    FontAny(usize), FontPage(i32), ShareMenu, ShareOn, ShareCopy,
+    FontAny(usize), FontPage(i32), ShareMenu, ShareOn, ShareCopy, ShareBig,
 }
 
 struct App {

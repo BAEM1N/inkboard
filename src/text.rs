@@ -18,7 +18,7 @@ pub const DEFAULT_FACE: &str = "Monoplex KR";
 pub const TEXT_SIZES: [f32; 5] = [16.0, 20.0, 28.0, 36.0, 48.0];
 /// 고른 글꼴: 이름|파일|파일 안의 순서
 const FILE: &str = "font.txt";
-const WM_COMMIT: u32 = WM_APP + 1;
+pub const WM_COMMIT: u32 = WM_APP + 1;
 
 // ───────────── 글꼴 ─────────────
 
@@ -379,6 +379,31 @@ pub fn draw_str_center(pm: &mut PixmapMut, label: &str, cx: f32, cy: f32, px: f3
     line.draw(pm, cx - line.width * px / 2.0, cy + drop_of(&faces[0]) * px, px, color, Transform::identity());
 }
 
+pub fn current_face() -> String { let f = fonts(); f.list[f.cur].0.clone() }
+
+/// 고른 글꼴로 여러 줄을 (`x`, `y`)에 가운데 맞춰 그린다. `max`(폭, 높이)의 폭을 넘으면 띄어쓴 곳에서 줄을 바꾸고, 그래도 넘치면 줄인다.
+pub fn draw_lines(pm: &mut PixmapMut, label: &str, (x, y): (f32, f32), px: f32, max: (f32, f32), color: [u8; 3]) {
+    let cur = fonts().cur;
+    let file = font(cur);
+    let faces = faces(&file, label);
+    let mut rows: Vec<String> = Vec::new();
+    for line in label.split('\n') {
+        let mut row = String::new();
+        for word in line.split_whitespace() {
+            let next = if row.is_empty() { word.into() } else { format!("{row} {word}") };
+            if !row.is_empty() && Line::new(&faces, &next).width * px > max.0 { rows.push(std::mem::replace(&mut row, word.into())); } else { row = next; }
+        }
+        rows.push(row);
+    }
+    let lines: Vec<Line> = rows.iter().map(|l| Line::new(&faces, l)).collect();
+    let (step, n) = (heights(&faces[0]).2, lines.len() as f32);
+    let px = px.min(max.0 / lines.iter().map(|l| l.width).fold(0.1, f32::max)).min(max.1 / (n * step));
+    for (i, l) in lines.iter().enumerate() {
+        let cy = y + (i as f32 - (n - 1.0) / 2.0) * step * px;
+        l.draw(pm, x - l.width * px / 2.0, cy + drop_of(&faces[0]) * px, px, color, Transform::identity());
+    }
+}
+
 /// 설정 패널의 글꼴로 짧은 글을 그린다. `align`은 `x`가 글의 왼쪽이면 0, 가운데면 0.5, 오른쪽이면 1이다.
 pub fn draw_ui(pm: &mut PixmapMut, label: &str, x: f32, cy: f32, px: f32, align: f32, color: [u8; 3]) {
     let faces = faces(&UI, label);
@@ -444,7 +469,7 @@ pub unsafe fn begin_text(a: &mut App, p: (f32, f32)) {
         SetWindowTextW(edit, wide(&s.text.replace('\n', "\r\n")).as_ptr());
         SendMessageW(edit, 0x00B1 /* EM_SETSEL */, i32::MAX as WPARAM, i32::MAX as LPARAM);
     }
-    OLD_EDIT_PROC = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as usize as isize);
+    hook(edit);
     resize_box(a);
     take_keys();
     ShowWindow(win, SW_SHOW);
@@ -455,7 +480,7 @@ pub unsafe fn begin_text(a: &mut App, p: (f32, f32)) {
 /// 입력 상자의 글꼴. 고치는 글은 쓸 때의 글꼴을 지킨다
 fn box_font(a: &App) -> usize { a.text_old.as_ref().map_or_else(|| fonts().cur, |s| s.font) }
 
-unsafe fn get_text(edit: HWND) -> String {
+pub unsafe fn get_text(edit: HWND) -> String {
     let n = GetWindowTextLengthW(edit);
     let mut buf = vec![0u16; n as usize + 1];
     let got = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
@@ -513,6 +538,9 @@ fn write(a: &mut App, at: Option<usize>, s: Shape) {
     a.rebuild_changes(&old);
     a.present_partial();
 }
+
+/// Esc와 Ctrl+Enter를 누르면 부모 창에 `WM_COMMIT`을 보내게 한다.
+pub unsafe fn hook(edit: HWND) { OLD_EDIT_PROC = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as usize as isize); }
 
 unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {

@@ -353,10 +353,12 @@ impl Share {
     pub fn on(&self) -> bool { self.live.is_some() }
     pub fn viewers(&self) -> usize { self.viewers }
 
+    pub fn url(&self) -> &str { self.live.as_ref().map_or("", |l| &l.url) }
+
     /// 주소 버튼에 쓸 글
     pub fn label(&self) -> String {
         if self.copied.is_some() { return "주소를 복사했습니다".into(); }
-        self.live.as_ref().map_or(String::new(), |l| l.url.clone())
+        self.url().into()
     }
 
     /// 주소를 QR 코드로 그린다. 휴대전화가 읽을 수 있게 흰 바탕을 두고 칸을 픽셀에 맞춘다

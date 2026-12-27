@@ -630,6 +630,26 @@ try:
             r = web.urlopen(at + 'frame?after=0&id=smoke', timeout=10)
             check(r.headers['X-Frame'].split(',')[1:] == ['2560', '1440'] and r.read(10)[8:] == b'\xff\xd8', '화면 그림')
             fly('Shared', 'ShareCopy')
+            fly('Shared', 'ShareBig')
+            w = find('InkboardTime')
+            check(bool(w and u.IsWindowVisible(w)), '전체 화면 안내')
+            l, t, r_, b = rect(w)
+            send(w, 0x201, 1, lp((r_ - l) / 2, (b - t) * 0.13))
+            box = find('InkboardNoteBox')
+            check(bool(box and u.IsWindowVisible(box)), '과정명 입력 상자')
+            if box:
+                edit = u.FindWindowExW(W.HWND(box), None, 'Edit', None)
+                for c in '과정 A':
+                    send(edit, 0x102, ord(c), 0)
+                send(edit, 0x100, 0x1B, 0)
+                check(bool(wait(lambda: not find('InkboardNoteBox'), 3)), 'Esc로 입력 끝')
+                notes = os.path.join(CFG, 'screen_notes.json')
+                check(bool(wait(lambda: os.path.exists(notes) and '과정 A' in open(notes, encoding='utf-8').read(), 3)), '과정명 저장')
+                check(bool(u.IsWindowVisible(w)), '입력을 마쳐도 안내는 그대로')
+            send(w, 0x100, 0x1B, 0)
+            check(not u.IsWindowVisible(w), 'Esc로 안내 닫힘')
+            tb('More')
+            fly('More', 'ShareMenu')
             fly('Shared', 'ShareOn')
 
             def closed():

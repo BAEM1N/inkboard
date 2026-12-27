@@ -46,7 +46,7 @@ pub unsafe fn keep_top(a: &App) {
         }
     }
     #[cfg(target_os = "macos")]
-    for win in [a.overlay].into_iter().chain(low).chain([a.text_win, a.toolbar, a.flyout, a.toast, a.keys.editor]) { raise(win); }
+    for win in [a.overlay].into_iter().chain(low).chain([a.text_win, a.toolbar, a.flyout, a.toast, a.keys.editor, a.time.note_win]) { raise(win); }
 }
 
 /// 마지막으로 앞에 있던 다른 프로그램의 창

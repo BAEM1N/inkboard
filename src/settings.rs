@@ -88,6 +88,7 @@ pub fn share_panel(a: &App) -> (Vec<Item>, f32, f32) {
         wide(It::Qr, W - 2.0 * (PAD + GAP + 56.0), 56.0);
         wide(It::Note(""), 8.0, 0.0);
         wide(It::Btn(ShareCopy), ROW, 0.0);
+        wide(It::Btn(ShareBig), ROW, 0.0);
     }
     wide(It::Note("같은 와이파이나 사내망에 있는 사람이"), 26.0, 0.0);
     wide(It::Note("브라우저로 이 화면을 볼 수 있습니다."), 20.0, 0.0);
@@ -139,11 +140,12 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
         Effect(_) => Some((a.fx.amount(), false)),
         FontPage(_) => Some((format!("{} / {}", a.font_page + 1, font_pages()), false)),
         ShareCopy => Some((a.share.label(), false)),
+        ShareBig => Some(("전체 화면으로 안내".into(), true)),
         _ => None,
     };
     if let Some((label, on)) = cell {
-        if matches!(act, OpenFolder | PickFolder | Effect(20 | 21) | FontPage(-1 | 1) | ShareCopy) {
-            fill(pm, rrect(x, y + 3.0 * s, w, h - 6.0 * s, 7.0 * s), col(255, 255, 255, if hover { 50 } else { 32 }));
+        if matches!(act, OpenFolder | PickFolder | Effect(20 | 21) | FontPage(-1 | 1) | ShareCopy | ShareBig) {
+            fill(pm, rrect(x, y + 3.0 * s, w, h - 6.0 * s, 7.0 * s), if act == ShareBig { col(79, 124, 255, if hover { 230 } else { 255 }) } else { col(255, 255, 255, if hover { 50 } else { 32 }) });
         } else if on || hover && !matches!(act, Effect(0) | FontPage(0)) {
             fill(pm, rrect(x + 2.0 * s, y + 5.0 * s, w - 4.0 * s, h - 10.0 * s, 5.0 * s), if on { col(79, 124, 255, 255) } else { col(255, 255, 255, 26) });
         }

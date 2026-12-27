@@ -19,7 +19,7 @@ fn label(act: Act) -> String {
         Act::Sv => "Sv".into(), Act::Hue => "Hue".into(), Act::MonitorPick(i) => format!("Monitor:{i}"), Act::UiScale(i) => format!("UiScale:{i}"),
         Act::DefaultShot(b) => format!("DefaultShot:{b}"), Act::OpenFolder => "OpenFolder".into(), Act::PickFolder => "PickFolder".into(), Act::Lesson(i) => format!("Lesson:{i}"),
         Act::OpenPdf => "OpenPdf".into(), Act::ClearDoc => "ClearDoc".into(), Act::FontMenu => "FontMenu".into(), Act::Shortcuts => "Shortcuts".into(), Act::Close => "Close".into(),
-        Act::FontChoice(i) => format!("Font:{i}"), Act::FontPick => "FontPick".into(), Act::Back => "Back".into(), Act::FontAny(_) => "FontAny".into(), Act::FontPage(i) => format!("FontPage:{i}"), Act::ShareMenu => "ShareMenu".into(), Act::ShareOn => "ShareOn".into(), Act::ShareCopy => "ShareCopy".into(), _ => "?".into(),
+        Act::FontChoice(i) => format!("Font:{i}"), Act::FontPick => "FontPick".into(), Act::Back => "Back".into(), Act::FontAny(_) => "FontAny".into(), Act::FontPage(i) => format!("FontPage:{i}"), Act::ShareMenu => "ShareMenu".into(), Act::ShareOn => "ShareOn".into(), Act::ShareCopy => "ShareCopy".into(), Act::ShareBig => "ShareBig".into(), _ => "?".into(),
     }
 }
 /// 동작 시험이 누르는 버튼의 자리표. 배치를 바꿨으면 INKBOARD_SHOTS를 주고 돌려 다시 만든다

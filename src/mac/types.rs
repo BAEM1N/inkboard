@@ -141,6 +141,7 @@ pub const WS_BORDER: u32 = 0x0080_0000;
 pub const WS_VSCROLL: u32 = 0x0020_0000;
 pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_TABSTOP: u32 = 0x0001_0000;
+pub const ES_CENTER: i32 = 0x0001;
 pub const ES_MULTILINE: i32 = 0x0004;
 pub const ES_AUTOVSCROLL: i32 = 0x0040;
 pub const ES_AUTOHSCROLL: i32 = 0x0080;
