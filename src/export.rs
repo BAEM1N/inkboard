@@ -156,7 +156,7 @@ pub unsafe fn finish(a: &mut App, wait: bool) {
         }
         Ok(Err((why, mut work))) if !wait => {
             a.export_asking = true; // 묻는 동안에는 단축키로 새 캡처를 시작하지 않는다
-            let again = ask(a.toolbar, &format!("PNG와 GIF를 저장하지 못했습니다.\n{why}\n\n다시 저장할까요?"));
+            let again = ask(a.toolbar, &format!("PNG와 GIF를 저장하지 못했습니다. 다시 저장할까요?\n{why}"), ["저장 안 함", "다시 저장"], false);
             a.export_asking = false;
             if again {
                 // 그사이 저장 폴더를 바꿨을 수 있다

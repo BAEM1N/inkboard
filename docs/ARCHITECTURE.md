@@ -52,6 +52,7 @@ toolbar · hotkeys · tray → main의 App → 위의 모든 것
 | `pdf.rs` | PDF 뷰어(Windows) |
 | `pdf_mac.rs` | PDF 뷰어(macOS) |
 | `config.rs` | 설정 파일 읽고 쓰기 |
+| `alert.rs` | 앱 모양의 알림 창과 확인 창(Windows). 부를 때는 `window.rs`의 `warn`과 `ask`를 쓴다 |
 | `dialogs.rs` | 색, 글꼴, 파일, 폴더를 고르는 창 |
 | `diag.rs` | 진단 기록 |
 | `smoke.rs` | 동작 시험에서만 켜지는 갈고리 |
@@ -93,6 +94,7 @@ toolbar · hotkeys · tray → main의 App → 위의 모든 것
 | `cargo test --release` | 단위 시험. 창을 띄우지 않는다 |
 | `cargo clippy --release --all-targets` | 경고가 없어야 한다 |
 | `python -X utf8 tests/smoke/run.py` | 실제 창을 숨은 데스크톱에 띄워 조작한다(Windows). [설명](../tests/smoke/README.md) |
+| `python -X utf8 tests/smoke/setup_check.py` | 설치, 업데이트, 제거(Windows). `installer`를 고쳤으면 돌린다 |
 | `cargo test --release -- --ignored live --nocapture` | 실제 화면을 읽는 확대 기능(Windows) |
 | `INKBOARD_SHOTS=폴더 cargo test --release pictures` | 패널 모양을 그림으로 남기고 버튼 자리표를 다시 만든다 |
 

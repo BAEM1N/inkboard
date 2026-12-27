@@ -229,11 +229,6 @@ pub fn init_env() {
 }
 pub fn open_path(p: &Path) { let _ = std::process::Command::new("open").arg(p).spawn(); }
 
-pub unsafe fn MessageBoxW(_: HWND, text: PCWSTR, caption: PCWSTR, flags: u32) -> i32 {
-    let ask = flags & MB_YESNO != 0;
-    let pressed = alert(&from_wide(caption), &from_wide(text), flags & MB_ICONWARNING != 0, if ask { &["아니요", "예"] } else { &["확인"] });
-    if !ask { 1 } else if pressed == 1 { IDYES } else { IDNO }
-}
 /// 누른 버튼의 번호를 돌려준다. Enter를 누르면 첫 버튼이다.
 pub unsafe fn alert(title: &str, text: &str, warn: bool, buttons: &[&str]) -> isize {
     with_modal(|| {

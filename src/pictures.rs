@@ -39,6 +39,21 @@ fn layout_file_is_current() {
 }
 
 #[test]
+fn draw_alerts() {
+    let Some(dir) = std::env::var_os("INKBOARD_SHOTS") else { return };
+    for (n, (text, buttons, danger)) in [
+        ("이 PDF의 모든 쪽 판서를 지울까요?\n지우면 되돌릴 수 없습니다.", vec!["취소", "모두 지우기"], true),
+        ("PNG와 GIF를 저장하지 못했습니다. 다시 저장할까요?\n액세스가 거부되었습니다. (os error 5)", vec!["저장 안 함", "다시 저장"], false),
+        ("재생할 녹화가 없습니다. 먼저 GIF 함께 저장을 켜고 판서하세요.", vec!["확인"], false),
+        ("다른 프로그램과 충돌하거나 등록할 수 없는 단축키입니다. 설정에서 변경하세요.\n전체 화면 캡처, 영역 드래그 캡처, 판서 보이기/숨기기, 도형 자동 보정, 최근 녹화 재생/중지", vec!["확인"], false),
+        ("PDF 판서를 저장하지 못해 끝내지 않았습니다. 저장 공간을 확인하세요.\n저장하지 않고 끝내려면 종료를 한 번 더 누르세요.", vec!["확인"], false),
+        ("‘전체 삭제’에 이미 지정된 단축키입니다.", vec!["확인"], false),
+    ].into_iter().enumerate() {
+        keep(alert::Alert::new(text, &buttons, danger, 1.5).draw().unwrap(), &dir, &format!("alert_{n}"));
+    }
+}
+
+#[test]
 fn draw_panels() {
     let Some(dir) = std::env::var_os("INKBOARD_SHOTS") else { return };
     let save = |a: &App, f: Fly, s: f32, hover: Option<Act>, name: &str| {

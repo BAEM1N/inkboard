@@ -373,7 +373,9 @@ pub unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
         WM_TIMER => { KillTimer(hwnd, wp); a.saved = false; a.refresh_toolbar(); 0 }
         WM_DPICHANGED => { a.refresh_toolbar(); 0 }
         WM_HOTKEY => { handle_hotkey(a, wp as i32); 0 }
-        // PC를 끄거나 설치 프로그램이 앱을 닫을 때. 스스로 정리하지 않으면 저장할 틈 없이 끝난다
+        // 설치 프로그램이 앱을 닫을 때. 저장하지 못한 판서가 있으면 멈추고 알린다
+        WM_CLOSE => { a.quit(); 0 }
+        // PC를 끄거나 Windows가 앱을 닫을 때. 스스로 정리하지 않으면 저장할 틈 없이 끝난다
         WM_ENDSESSION => { if wp != 0 { DestroyWindow(hwnd); } 0 }
         WM_DESTROY => {
             a.save_all();

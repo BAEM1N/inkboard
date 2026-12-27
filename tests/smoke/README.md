@@ -9,6 +9,7 @@ python -X utf8 tests/smoke/run.py --no-build   # 앞서 만든 실행 파일로 
 
 - `smoke.py`: A 판서·글자·설정·재생·대화 상자, B 효과·시계·창 순서·캡처, C PDF·모든 쪽 지우기·재실행·모니터·오래 쓰기
 - `viewer_check.py`: PDF 뷰어만 띄워 본다. 배포할 실행 파일로도 돌릴 수 있다: `python -X utf8 tests/smoke/viewer_check.py 파일.exe`
+- `setup_check.py`: 설치 프로그램으로 새로 설치, 켜 둔 채 업데이트, 제거를 해 본다. `run.py`를 먼저 돌려야 하고 Inno Setup이 필요하다. 등록 번호가 다른 시험용이라 설치해 둔 Inkboard와 섞이지 않는다
 - 시험용 실행 파일은 `--features smoke`로 만들고 `src/smoke.rs`의 갈고리를 켠다. 모니터는 늘 세 대로 꾸미고, 확대는 회색 그림으로 대신한다.
 - 결과와 그림은 `target/smoke-out`에 남는다.
 - `layout.tsv`는 버튼 자리표다. 배치를 바꾸면 단위 시험이 다시 만들라고 알려 준다.

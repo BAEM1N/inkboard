@@ -251,7 +251,7 @@ pub unsafe fn clear_document(a: &mut App) {
     let Some(View { id, .. }) = a.pages.view else { return };
     flush(a);
     let written = fs::read_dir(folder(id)).is_ok_and(|mut files| files.next().is_some()) || a.pages.unsaved.iter().any(|(v, _)| v.id == id);
-    if !written || !ask(a.toolbar, "이 PDF의 모든 쪽 판서를 지울까요?\n지우면 되돌릴 수 없습니다.") { return; }
+    if !written || !ask(a.toolbar, "이 PDF의 모든 쪽 판서를 지울까요?\n지우면 되돌릴 수 없습니다.", ["취소", "모두 지우기"], true) { return; }
     if wipe(a, id).is_err() { warn(a.toolbar, "판서 파일을 모두 지우지는 못했습니다. 잠시 뒤 다시 시도하세요."); }
 }
 

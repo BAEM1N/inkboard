@@ -20,6 +20,8 @@ mod sys;
 #[cfg(target_os = "macos")]
 mod mac;
 
+#[cfg_attr(target_os = "macos", allow(unused))]
+mod alert;
 mod canvas;
 mod clipboard;
 mod config;

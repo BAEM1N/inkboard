@@ -42,6 +42,8 @@ u.GetPropW.restype = W.HANDLE
 u.GetPropW.argtypes = [W.HWND, W.LPCWSTR]
 u.IsWindowVisible.argtypes = [W.HWND]
 u.IsWindow.argtypes = [W.HWND]
+u.IsWindowEnabled.argtypes = [W.HWND]
+u.GetDpiForWindow.argtypes = [W.HWND]
 u.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
 u.GetClassNameW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
 u.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
@@ -209,7 +211,7 @@ def stage(name):
     if d:
         fails.append(f'{name} 앞에서 알림 창: {texts(d[0]) or d[2]}')
         print('  알림 창이 떠 있음:', d[2], texts(d[0]))
-        u.PostMessageW(d[0], 0x111, 2, 0)
+        dismiss(d)
         wait(lambda: not dialog(), 3)
     print(f'[{name}]', usage(app), flush=True)
 
@@ -233,10 +235,32 @@ def windows():
 
 
 def dialog():
-    return next((w for w in windows() if w[1] == '#32770' and w[3]), None)
+    return next((w for w in windows() if w[1] in ('#32770', 'InkboardAlert') and w[3]), None)
+
+
+def dismiss(d):
+    """취소하거나 닫는다. 시스템 대화 상자와 앱의 알림 창 모두"""
+    if d[1] == '#32770':
+        u.PostMessageW(d[0], 0x111, 2, 0)
+    else:
+        u.PostMessageW(d[0], 0x10, 0, 0)
+
+
+def press_yes(d):
+    """알림 창의 맨 오른쪽 버튼을 마우스로 누른다"""
+    l, t, r_, b = rect(d[0])
+    s = u.GetDpiForWindow(d[0]) / 96
+    at = lp(r_ - l - 72 * s, b - t - 45 * s)
+    for m, w in ((0x200, 0), (0x201, 1), (0x202, 0)):
+        u.PostMessageW(d[0], m, w, at)
 
 
 def texts(h):
+    t = C.create_unicode_buffer(1024)
+    u.GetClassNameW(h, t, 128)
+    if t.value == 'InkboardAlert':
+        u.GetWindowTextW(h, t, 1024)
+        return t.value
     out = []
     c = None
     while True:
@@ -400,7 +424,7 @@ try:
     d = wait(dialog, 1.5)
     if d:
         check('충돌' in texts(d[0]), '다른 Inkboard가 켜져 있어 단축키 충돌 알림')
-        u.PostMessageW(d[0], 0x111, 2, 0)
+        dismiss(d)
         wait(lambda: not dialog(), 3)
     if PART == 'A':
         stage('판서')
@@ -547,7 +571,7 @@ try:
                 check(bool(d), f'{n_} 창 열림: {d[2] if d else ""}')
                 if d:
                     time.sleep(0.3)
-                    u.PostMessageW(d[0], 0x111, 2, 0)
+                    dismiss(d)
                     check(wait(lambda: not dialog(), 4), f'{n_} 창 닫힘')
             send(T, 0)
             if u.IsWindowVisible(F) and p == 'Color':
@@ -566,7 +590,7 @@ try:
             d = dialog()
             print(f'   {n_} 처음 {t1 * 1000:.0f} ms, 다시 {t2 * 1000:.0f} ms, 알림:', texts(d[0]) if d else '없음', usage(app))
             if d:
-                u.PostMessageW(d[0], 0x111, 2, 0)
+                dismiss(d)
                 wait(lambda: not dialog(), 3)
             key(21)
             key(20)
@@ -634,7 +658,7 @@ try:
         stacked('스포트라이트와 색 고르기 창', 'InkboardShade', '#32770')
         if d:
             time.sleep(0.2)
-            u.PostMessageW(d[0], 0x111, 2, 0)
+            dismiss(d)
             wait(lambda: not dialog(), 4)
         send(T, 0)
         stacked('색 고르기 창을 닫은 뒤', 'InkboardShade', 'InkboardToolbar')
@@ -864,12 +888,19 @@ try:
             check(bool(d), f'확인 창: {texts(d[0]) if d else "없음"}')
             if not d:
                 return
-            check(send(d[0], 0x400) & 0xFFFF == 7, 'Enter를 누르면 아니요')
-            stacked('확인 창', 'InkboardToolbar', '#32770')
+            check(not u.IsWindowEnabled(T), '확인 창이 떠 있으면 툴바는 눌리지 않음')
+            stacked('확인 창', 'InkboardToolbar', 'InkboardAlert')
             if meanwhile:
                 meanwhile()
-            u.PostMessageW(d[0], 0x111, button, 0)
+            if button == 'Enter':
+                u.PostMessageW(d[0], 0x100, 0x0D, 0)
+            elif button == 'Tab':
+                u.PostMessageW(d[0], 0x100, 0x09, 0)
+                u.PostMessageW(d[0], 0x100, 0x0D, 0)
+            else:
+                press_yes(d)
             check(wait(lambda: not dialog(), 4), '확인 창 닫힘')
+            check(u.IsWindowEnabled(T), '닫으면 툴바가 다시 눌림')
             send(T, 0)
             time.sleep(0.5)
 
@@ -880,9 +911,9 @@ try:
         go(pdf, first)
         was = docs()
         check(len(was[me]) > 1, f'지우기 전 {was}')
-        wipe(7)
-        check(docs() == was, '아니요를 누르면 그대로')
-        wipe(6, turn)
+        wipe('Enter')
+        check(docs() == was, 'Enter를 누르면 지우지 않음')
+        wipe('마우스', turn)
         check(docs() == {other: {'1.json': 1}}, f'예를 누르면 그 PDF의 판서만 모두 지움 {docs()}')
         tb('Undo')
         stroke(wave(800, 500))
@@ -892,7 +923,7 @@ try:
             send(V, 0x100, v, 0)
             time.sleep(0.6)
         check(docs().get(me) == {f'{n}.json': 1}, f'쪽을 넘겨도 지운 판서가 되살아나지 않음 {docs()}')
-        wipe(6, lambda: go(names[0], two))
+        wipe('Tab', lambda: go(names[0], two))
         check(docs() == {other: {'1.json': 1}}, f'묻는 동안 다른 PDF로 넘어가면 물어본 PDF만 지움 {docs()}')
         stroke(wave(700, 600))
         check(wait(lambda: docs().get(other) == {'1.json': 2}, 3), f'넘어간 PDF의 판서는 화면에도 그대로 {docs()}')

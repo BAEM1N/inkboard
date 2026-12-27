@@ -103,16 +103,20 @@ pub unsafe fn window_rect(win: HWND) -> RECT {
     r
 }
 
-pub fn warn(owner: HWND, text: &str) { message(owner, text, MB_ICONWARNING); }
+pub fn warn(owner: HWND, text: &str) { message(owner, text, &["확인"], false); }
 
-/// 되돌릴 수 없는 일을 하기 전에 묻는다. Enter를 눌러도 아니요가 되게 한다.
-pub fn ask(owner: HWND, text: &str) -> bool { message(owner, text, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES }
+/// 되돌릴 수 없는 일을 하기 전에 묻는다. `no`와 `yes`는 버튼 이름이고, Enter나 Esc를 누르면 `no`가 되게 한다.
+/// `danger`이면 실행 버튼이 빨갛다.
+pub fn ask(owner: HWND, text: &str, [no, yes]: [&str; 2], danger: bool) -> bool { message(owner, text, &[no, yes], danger) == 1 }
 
-fn message(owner: HWND, text: &str, flags: u32) -> i32 {
-    if cfg!(test) { println!("알림: {text}"); return IDYES; } // 시험이 창을 띄우고 멈추지 않게
+fn message(owner: HWND, text: &str, buttons: &[&str], danger: bool) -> usize {
+    if cfg!(test) { println!("알림: {text}"); return 1; } // 시험이 창을 띄우고 멈추지 않게
     unsafe {
         take_keys();
-        let pressed = MessageBoxW(owner, wide(text).as_ptr(), wide("Inkboard").as_ptr(), flags);
+        #[cfg(windows)]
+        let pressed = alert::show(owner, text, buttons, danger);
+        #[cfg(target_os = "macos")]
+        let pressed = { let _ = (owner, danger); alert("Inkboard", text, true, buttons) as usize };
         give_back_keys();
         pressed
     }

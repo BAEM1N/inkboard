@@ -320,6 +320,9 @@ pub fn draw_ui(pm: &mut PixmapMut, label: &str, x: f32, cy: f32, px: f32, align:
     line.draw(pm, x - line.width * px * align, cy + drop_of(&faces[0]) * px, px, color, Transform::identity());
 }
 
+/// `draw_ui`로 그릴 글의 폭
+pub fn ui_width(label: &str, px: f32) -> f32 { walk(&faces(&UI, label), label, |_, _, _| {}) * px }
+
 /// 지금 고른 글꼴의 이름을 그 글꼴로, `right`에 오른쪽을 맞춰 그린다. `max`보다 길면 줄인다.
 pub fn draw_current(pm: &mut PixmapMut, right: f32, cy: f32, px: f32, max: f32, color: [u8; 3]) {
     let (face, file) = { let f = fonts(); f.list[f.cur].clone() };

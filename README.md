@@ -10,30 +10,32 @@ Inkboard는 화면 위에 투명한 레이어를 띄워 PPT, PDF, 브라우저 �
 일반 화면과 PDF에 필기하고, 스포트라이트와 확대 기능으로 강조하거나 전체화면에서 한국 시간과 카운트다운을 보여줄 수 있습니다.
 펜 태블릿(Windows Ink)의 고해상도 좌표를 직접 받아 부드럽게 그리고, 손바닥·손가락 터치는 무시합니다.
 
-## Inkboard 1.2.1 다운로드
+## Inkboard 1.2.2 다운로드
 
-Windows판 1.2.1은 Windows 10(2004 이상)·11 64비트에서, macOS판 1.2.0은 macOS 12.3 이상(Apple Silicon·Intel)에서 사용할 수 있습니다. macOS판 1.2.1은 준비 중입니다. 일반 화면에 남아 있는 판서는 먼저 캡처하고, 실행 중인 Inkboard를 종료한 뒤 업데이트하세요.
+Windows판 1.2.2는 Windows 10(2004 이상)·11 64비트에서, macOS판 1.2.0은 macOS 12.3 이상(Apple Silicon·Intel)에서 사용할 수 있습니다. macOS판 1.2.2는 준비 중입니다. 일반 화면에 남아 있는 판서는 먼저 캡처하고, 실행 중인 Inkboard를 종료한 뒤 업데이트하세요.
 
 | 다운로드 | 사용 방법 |
 |---|---|
-| [Windows 설치형 EXE](https://github.com/BAEM1N/inkboard/releases/download/v1.2.1/Inkboard_Setup_1.2.1.exe) | 시작 메뉴에 등록합니다. 바탕화면 바로가기와 자동 실행은 설치할 때 선택할 수 있습니다. |
-| [Windows 포터블 EXE](https://github.com/BAEM1N/inkboard/releases/download/v1.2.1/Inkboard_Portable_1.2.1.exe) | 설치 없이 파일 하나를 실행합니다. 설정과 PDF 판서는 Windows 사용자 계정에 저장됩니다. |
+| [Windows 설치형 EXE](https://github.com/BAEM1N/inkboard/releases/download/v1.2.2/Inkboard_Setup_1.2.2.exe) | 시작 메뉴에 등록합니다. 바탕화면 바로가기와 자동 실행은 설치할 때 선택할 수 있습니다. |
+| [Windows 포터블 EXE](https://github.com/BAEM1N/inkboard/releases/download/v1.2.2/Inkboard_Portable_1.2.2.exe) | 설치 없이 파일 하나를 실행합니다. 설정과 PDF 판서는 Windows 사용자 계정에 저장됩니다. |
 | [macOS 앱 1.2.0 (zip)](https://github.com/BAEM1N/inkboard/releases/download/v1.2.0/Inkboard_macOS_1.2.0.zip) | 압축을 풀고 `Inkboard.app`을 응용 프로그램 폴더로 옮깁니다. |
 
-**Windows에서 바로 실행하려면** 포터블 EXE를 바탕화면에 저장하고 더블클릭하세요. 기존 설치본의 바로가기가 있다면 파일 이름이 `Inkboard_Portable_1.2.1.exe`인 파일을 선택하세요. 설치형과 포터블은 같은 Windows 계정의 설정과 PDF 판서를 공유합니다.
+**이전 버전에서 업데이트하려면** 설치형 EXE를 그대로 실행하세요. 이전 버전을 지울 필요가 없고 설정과 PDF 판서도 남습니다.
+
+**Windows에서 바로 실행하려면** 포터블 EXE를 바탕화면에 저장하고 더블클릭하세요. 기존 설치본의 바로가기가 있다면 파일 이름이 `Inkboard_Portable_1.2.2.exe`인 파일을 선택하세요. 설치형과 포터블은 같은 Windows 계정의 설정과 PDF 판서를 공유합니다.
 
 Windows 실행 파일은 코드 서명이 없고 macOS 앱은 공증을 받지 않아 처음 열 때 경고가 표시될 수 있습니다. [최신 릴리스](https://github.com/BAEM1N/inkboard/releases/latest)에서 배포 파일을 확인할 수 있습니다.
 
 <details>
 <summary>다운로드한 파일의 SHA-256 확인하기</summary>
 
-다운로드한 파일이 있는 폴더에서 아래 명령을 실행하고, 결과를 체크섬 목록([Windows 1.2.1](https://github.com/BAEM1N/inkboard/releases/download/v1.2.1/SHA256SUMS.txt), [macOS 1.2.0](https://github.com/BAEM1N/inkboard/releases/download/v1.2.0/SHA256SUMS.txt))의 같은 파일명 옆 값과 대조하세요. 값이 다르면 파일을 실행하지 마세요.
+다운로드한 파일이 있는 폴더에서 아래 명령을 실행하고, 결과를 체크섬 목록([Windows 1.2.2](https://github.com/BAEM1N/inkboard/releases/download/v1.2.2/SHA256SUMS.txt), [macOS 1.2.0](https://github.com/BAEM1N/inkboard/releases/download/v1.2.0/SHA256SUMS.txt))의 같은 파일명 옆 값과 대조하세요. 값이 다르면 파일을 실행하지 마세요.
 
 Windows PowerShell에서 받은 파일에 맞는 명령을 사용하세요.
 
 ```powershell
-Get-FileHash .\Inkboard_Portable_1.2.1.exe -Algorithm SHA256 | Format-List Hash
-Get-FileHash .\Inkboard_Setup_1.2.1.exe -Algorithm SHA256 | Format-List Hash
+Get-FileHash .\Inkboard_Portable_1.2.2.exe -Algorithm SHA256 | Format-List Hash
+Get-FileHash .\Inkboard_Setup_1.2.2.exe -Algorithm SHA256 | Format-List Hash
 ```
 
 macOS 터미널에서는 압축을 풀기 전에 확인하세요.
@@ -58,6 +60,12 @@ shasum -a 256 Inkboard_macOS_1.2.0.zip
 
 macOS 설정은 `~/Library/Application Support/Inkboard`에, 캡처는 `~/Pictures/Inkboard`에 저장됩니다.
 공증되지 않은 앱이라 처음 열 때 차단될 수 있습니다. 그러면 **시스템 설정 → 개인정보 보호 및 보안**의 아래쪽에서 **그래도 열기**를 누르세요(macOS 14는 Finder에서 Control-클릭 → **열기**).
+
+## 1.2.2 변경 사항
+
+- 알림과 확인 창을 툴바, 설정과 같은 모양으로 바꿨습니다. 지우기처럼 되돌릴 수 없는 일은 빨간 버튼으로 보이고, Enter를 눌러도 실행되지 않습니다.
+- 설치 프로그램이 이전 버전을 알아보고 바로 업데이트합니다. 켜져 있는 Inkboard는 PDF 판서를 저장한 뒤 자동으로 닫고, 바로가기와 자동 실행 설정은 그대로 둡니다.
+- 임시 폴더를 다른 드라이브로 옮겨 연결해 둔 PC에서 설치가 "오류 448"로 멈추던 문제를 고쳤습니다.
 
 ## 1.2.1 변경 사항
 
@@ -242,7 +250,7 @@ Ctrl, Alt, Shift 중 하나 이상을 조합하거나 기능 키를 단독으로
 cargo test --locked --release
 cargo build --locked --release --bin inkboard     # target\release\inkboard.exe
 
-# 설치형 + 포터블 (Inno Setup 6.3 이상 필요)
+# 설치형 + 포터블 (Inno Setup 6.7 이상 필요)
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 

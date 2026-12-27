@@ -180,12 +180,6 @@ pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
 pub const MONITORINFOF_PRIMARY: u32 = 1;
 pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: DPI_AWARENESS_CONTEXT = -4isize as DPI_AWARENESS_CONTEXT;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
-pub const MB_YESNO: u32 = 0x4;
-pub const MB_DEFBUTTON2: u32 = 0x100;
-pub const IDYES: i32 = 6;
-pub const IDNO: i32 = 7;
-pub const MB_ICONWARNING: u32 = 0x30;
-pub const MB_ICONINFORMATION: u32 = 0x40;
 
 pub const MOD_ALT: u32 = 0x1;
 pub const MOD_CONTROL: u32 = 0x2;
