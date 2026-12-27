@@ -11,10 +11,10 @@ pub const SW: f32 = 19.0;  // 툴바 색상 칸
 pub const PICK_W: f32 = 128.0; // 컬러피커 폭
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Fly { Pointers, Shots, Pen, Line, Shape, Size, Color, Board, More, Font }
+pub enum Fly { Pointers, Shots, Pen, Line, Shape, Size, Color, Board, More, Font, Fonts, Share }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum It { Caption(&'static str, &'static str), Track, Sep, Btn(Act), Preview }
+pub enum It { Caption(&'static str, &'static str), Note(&'static str), Track, Sep, Btn(Act), Preview, Qr }
 
 pub type Item = (f32, f32, f32, f32, It);
 
@@ -129,10 +129,12 @@ pub fn fly_items(f: Fly, a: &App) -> (Vec<Item>, f32, f32) {
                 .collect();
             r.push(vec![(It::Btn(Act::Sv), PICK_W, PICK_W * 0.72)]);
             r.push(vec![(It::Btn(Act::Hue), PICK_W, 14.0)]);
-            r.push(vec![(It::Preview, PICK_W - 50.0, 26.0), (It::Btn(Act::CustomPick), 48.0, 26.0)]);
+            r.push(vec![(It::Preview, PICK_W, 26.0)]);
             r
         }
         Fly::Font => return settings::font_list(),
+        Fly::Fonts => return settings::all_fonts(a),
+        Fly::Share => return settings::share_panel(a),
         Fly::More => return settings::layout(a),
     };
     let p = 6.0;
@@ -208,11 +210,20 @@ unsafe fn pin_fly(a: &mut App, f: Fly, btn_y: f32, btn_h: f32) {
     a.fly_pinned = true;
 }
 
+/// `i`번 색상 칸의 색을 고치는 패널을 연다.
+unsafe fn pick_color(a: &mut App, i: usize, by: f32, bh: f32) {
+    if a.pick_slot != i { close_fly(a); }
+    a.pick_slot = i;
+    pin_fly(a, Fly::Color, by, bh);
+}
+
+fn turn_fonts(a: &mut App, by: i32) { a.font_page = a.font_page.saturating_add_signed(by as isize).min(settings::font_pages() - 1); }
+
 /// 누른 버튼 옆에 패널을 연다. 다른 패널은 닫는다.
 unsafe fn open_fly(a: &mut App, f: Fly, btn_y: f32, btn_h: f32) {
     if a.fly == Some(f) { return; }
     close_fly(a);
-    if f == Fly::Color { a.pick_hsv = rgb2hsv(a.palette[CUSTOM_SLOT]); }
+    if f == Fly::Color { a.pick_hsv = rgb2hsv(a.palette[a.pick_slot]); }
     let s = tb_scale(a.toolbar);
     let (_, w, h) = fly_items(f, a);
     let (fw, fh) = ((w * s).ceil() as i32, (h * s).ceil() as i32);
@@ -259,8 +270,8 @@ pub unsafe fn pick_update(a: &mut App, act: Act, x: f32, y: f32) {
         _ => return,
     }
     let (h, s, v) = a.pick_hsv;
-    a.palette[CUSTOM_SLOT] = hsv2rgb(h, s, v);
-    a.color = CUSTOM_SLOT;
+    a.palette[a.pick_slot] = hsv2rgb(h, s, v);
+    a.color = a.pick_slot;
     a.refresh_toolbar();
 }
 
@@ -349,9 +360,9 @@ pub unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             0
         }
         WM_RBUTTONDOWN => {
-            // 1~7번 색상 칸 우클릭 → 그 칸의 색 지정
+            // 색상 칸 우클릭 → 그 칸의 색 지정
             if let Some((Act::Color(i), by, bh)) = find_act(&items(), lo(lp) as i32, hi(lp) as i32) {
-                if i == CUSTOM_SLOT { pin_fly(a, Fly::Color, by, bh); } else { pick_custom_color(a, i); }
+                pick_color(a, i, by, bh);
             }
             0
         }
@@ -363,6 +374,7 @@ pub unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
         WM_TIMER if wp == lesson::TICK => {
             take_keys();
             export::finish(a, false);
+            share::tick(a);
             if a.time.open() { time_screen::tick(a); pages::autosave(a); } else { pages::sync(a); lesson::hud(a); pages::tell(a); }
             0
         }
@@ -382,6 +394,7 @@ pub unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             DestroyWindow(a.lesson.hud);
             if !a.time.hwnd.is_null() { DestroyWindow(a.time.hwnd); }
             a.fx.destroy();
+            share::stop(a);
             tray::remove(hwnd);
             for (id, _, _) in HOTKEYS { UnregisterHotKey(hwnd, id); }
             PostQuitMessage(0);
@@ -405,6 +418,12 @@ pub unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             if let Some(act) = a.pick_drag { pick_update(a, act, lo(lp), hi(lp)); return 0; }
             let h = find_act(&items(a), lo(lp) as i32, hi(lp) as i32).map(|x| x.0);
             if h != a.fly_hover { a.fly_hover = h; track_leave(hwnd); render_flyout(a); }
+            0
+        }
+        // 휠을 올리면 앞 쪽
+        WM_MOUSEWHEEL if a.fly == Some(Fly::Fonts) => {
+            turn_fonts(a, if (wp >> 16) as i16 > 0 { -1 } else { 1 });
+            render_flyout(a);
             0
         }
         MOUSE_LEAVE => { if a.fly_hover.take().is_some() { render_flyout(a); } 0 }
@@ -433,16 +452,12 @@ pub unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     }
                     Act::Size(i) => { a.size = i; select::apply_style(a, false, true); pen_if_idle(a); close_fly(a); }
                     Act::Preset(i) => {
-                        a.palette[CUSTOM_SLOT] = PRESETS[i];
+                        a.palette[a.pick_slot] = PRESETS[i];
                         a.pick_hsv = rgb2hsv(PRESETS[i]);
-                        a.color = CUSTOM_SLOT;
+                        a.color = a.pick_slot;
                         select::apply_style(a, true, false);
                         save_palette(&a.palette);
                         pen_if_idle(a);
-                    }
-                    Act::CustomPick => {
-                        pick_custom_color(a, CUSTOM_SLOT);
-                        a.pick_hsv = rgb2hsv(a.palette[CUSTOM_SLOT]);
                     }
                     Act::Board(b) => { a.set_board(b); close_fly(a); }
                     Act::ClearDoc if a.pages.view.is_none() => return 0,
@@ -450,7 +465,17 @@ pub unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     Act::MonitorPick(i) => { close_fly(a); a.select_monitor(i); }
                     Act::PickFolder => { close_fly(a); pick_capture_dir(a); }
                     Act::OpenFolder => { close_fly(a); open_capture_folder(); }
-                    Act::FontPick => text::pick_font(a),
+                    Act::FontPick => {
+                        a.font_page = text::current_any().unwrap_or(0) / settings::FONT_ROWS;
+                        pin_fly_at(a, Fly::Fonts, Act::More);
+                        return 0;
+                    }
+                    Act::FontAny(i) => text::choose_any(a, i),
+                    Act::FontPage(by) => turn_fonts(a, by),
+                    Act::ShareMenu => { pin_fly_at(a, Fly::Share, Act::More); return 0; }
+                    // 주소가 나오면 패널이 길어지므로 다시 연다
+                    Act::ShareOn => { share::toggle(a); close_fly(a); pin_fly_at(a, Fly::Share, Act::More); return 0; }
+                    Act::ShareCopy => share::copy(a),
                     Act::Shortcuts => { close_fly(a); presenter::command(a, 22); shortcuts::open(a); return 0; }
                     Act::DefaultShot(area) => { a.lesson.area = area; lesson::save_options(a); }
                     Act::Lesson(id) => { lesson::command(a, id); return 0; }
@@ -465,7 +490,7 @@ pub unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     Act::UiScale(i) => { set_ui_scale(a, i); return 0; }
                     Act::FontChoice(i) => text::choose(i),
                     Act::FontMenu => { pin_fly_at(a, Fly::Font, Act::More); return 0; }
-                    Act::Back => { pin_fly_at(a, Fly::More, Act::More); return 0; }
+                    Act::Back => { pin_fly_at(a, if a.fly == Some(Fly::Fonts) { Fly::Font } else { Fly::More }, Act::More); return 0; }
                     Act::Close => { a.quit(); return 0; }
                     _ => {}
                 }
@@ -527,13 +552,13 @@ pub unsafe fn toolbar_click(a: &mut App, act: Act, by: f32, bh: f32) {
             a.set_board(nb);
         }
         Act::More => {
-            if matches!(a.fly, Some(Fly::More | Fly::Font)) { close_fly(a); } else { pin_fly(a, Fly::More, by, bh); }
+            if matches!(a.fly, Some(Fly::More | Fly::Font | Fly::Fonts | Fly::Share)) { close_fly(a); } else { pin_fly(a, Fly::More, by, bh); }
         }
         Act::Color(i) => {
             a.color = i;
             select::apply_style(a, true, false);
             pen_if_idle(a);
-            if i == CUSTOM_SLOT && a.fly != Some(Fly::Color) { pin_fly(a, Fly::Color, by, bh); } else { close_fly(a); }
+            if i == CUSTOM_SLOT && a.fly != Some(Fly::Color) { pick_color(a, i, by, bh); } else { close_fly(a); }
         }
         other => {
             close_fly(a);

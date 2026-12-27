@@ -173,7 +173,7 @@ mod tests {
     fn board() -> Box<App> {
         let mut a = App::for_test(400, 300);
         for y in [50.0, 150.0] {
-            a.add_shape(Shape { tool: Tool::Line, color: [200, 0, 0], width: 4.0, pts: vec![(40.0, y), (140.0, y)], text: String::new(), font: 0 });
+            a.add_shape(Shape { tool: Tool::Line, color: [200, 0, 0], width: 4.0, pts: vec![(40.0, y), (140.0, y)], text: String::new(), font: 0, rich: false });
         }
         a.tool = Tool::Select;
         a
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn scaling_follows_the_pointer() {
         let mut a = board();
-        a.add_shape(Shape { tool: Tool::Arrow, color: [0; 3], width: 10.0, pts: vec![(100.0, 220.0), (150.0, 220.0)], text: String::new(), font: 0 });
+        a.add_shape(Shape { tool: Tool::Arrow, color: [0; 3], width: 10.0, pts: vec![(100.0, 220.0), (150.0, 220.0)], text: String::new(), font: 0, rich: false });
         a.picked.index = Some(2);
         let b = sel_box(&a.shapes[2]);
         for (dx, end) in [(-6.0, 144.0), (26.0, 170.0)] {
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn text_stops_at_the_limit() {
         for (width, out) in [(100.0, MAX_WIDTH), (768.0, 768.0)] {
-            let mut orig = Shape { tool: Tool::Text, color: [0; 3], width, pts: vec![(300.0, 200.0), (0.0, 0.0)], text: "가".into(), font: 0 };
+            let mut orig = Shape { tool: Tool::Text, color: [0; 3], width, pts: vec![(300.0, 200.0), (0.0, 0.0)], text: "가".into(), font: 0, rich: false };
             text::fit(&mut orig);
             let (corner, anchor) = (orig.pts[0], orig.pts[1]);
             let d = Drag { kind: Kind::Scale { anchor, corner }, start: corner, orig, moved: false };

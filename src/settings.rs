@@ -51,9 +51,47 @@ pub fn layout(a: &App) -> (Vec<Item>, f32, f32) {
     r.pick("move-diagonal", "툴바 크기", true, (0..UI_SCALES.len()).map(UiScale));
     let (image, name) = if a.fx.active(17) { ("scan", "조명 크기") } else { ("zoom-in", "확대 배율") };
     r.pick(image, name, false, [Effect(20), Effect(0), Effect(21)].into_iter());
-    r.button(Shortcuts, ROW);
+    for act in [Shortcuts, ShareMenu] { r.button(act, ROW); }
     r.line();
     r.button(Close, ROW);
+    r.end()
+}
+
+/// 모든 글꼴 목록의 한 쪽에 놓는 줄 수
+pub const FONT_ROWS: usize = 14;
+pub fn font_pages() -> usize { text::any_count().div_ceil(FONT_ROWS).max(1) }
+
+/// 깔려 있는 글꼴을 모두 보여 주는 목록. 휠이나 아래 버튼으로 쪽을 넘긴다. 마지막 쪽에서도 높이는 그대로 둔다.
+pub fn all_fonts(a: &App) -> (Vec<Item>, f32, f32) {
+    let mut r = Rows::new();
+    r.button(Back, ROW);
+    r.line();
+    let (top, from) = (r.y, a.font_page * FONT_ROWS);
+    for i in from..(from + FONT_ROWS).min(text::any_count()) { r.button(FontAny(i), 30.0); }
+    r.y = top + 30.0 * FONT_ROWS as f32;
+    r.line();
+    r.pick("file-text", "쪽", false, [-1, 0, 1].map(FontPage).into_iter());
+    r.end()
+}
+
+pub fn share_panel(a: &App) -> (Vec<Item>, f32, f32) {
+    let mut r = Rows::new();
+    r.button(Back, ROW);
+    r.line();
+    r.button(ShareOn, ROW);
+    let mut wide = |it: It, h: f32, side: f32| {
+        r.items.push((M + PAD + GAP + side, r.y, W - 2.0 * (PAD + GAP + side), h, it));
+        r.y += h;
+    };
+    if a.share.on() {
+        wide(It::Note(""), 6.0, 0.0);
+        wide(It::Qr, W - 2.0 * (PAD + GAP + 56.0), 56.0);
+        wide(It::Note(""), 8.0, 0.0);
+        wide(It::Btn(ShareCopy), ROW, 0.0);
+    }
+    wide(It::Note("같은 와이파이나 사내망에 있는 사람이"), 26.0, 0.0);
+    wide(It::Note("브라우저로 이 화면을 볼 수 있습니다."), 20.0, 0.0);
+    r.y += 6.0;
     r.end()
 }
 
@@ -68,14 +106,14 @@ pub fn font_list() -> (Vec<Item>, f32, f32) {
     r.end()
 }
 
-const FG: [u8; 3] = [232, 234, 237];
-const MUTED: [u8; 3] = [165, 173, 187];
-const DIM: [u8; 3] = [107, 112, 120];
-const BLUE: [u8; 3] = [157, 184, 255];
-const RED: [u8; 3] = [255, 160, 154];
-const ORANGE: [u8; 3] = [255, 175, 125];
+pub const FG: [u8; 3] = [232, 234, 237];
+pub const MUTED: [u8; 3] = [165, 173, 187];
+pub const DIM: [u8; 3] = [107, 112, 120];
+pub const BLUE: [u8; 3] = [157, 184, 255];
+pub const RED: [u8; 3] = [255, 160, 154];
+pub const ORANGE: [u8; 3] = [255, 175, 125];
 
-/// 두 패널의 항목이면 그리고 true
+/// 설정과 거기서 여는 패널의 항목이면 그리고 true
 pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: bool) -> bool {
     let (left, right, cy) = (x + GAP * s, x + w - GAP * s, y + h / 2.0);
     let image = |pm: &mut PixmapMut, name: &str, cx: f32, [r, g, b]: [u8; 3]| icon(pm, lucide(name), &hex(r, g, b), cx, cy, 16.0 * s);
@@ -85,6 +123,8 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
     };
     let act = match it {
         It::Caption(name, label) => { title(pm, name, label, FG); return true; }
+        It::Note(line) => { text::draw_ui(pm, line, x + w / 2.0, cy, 12.5 * s, 0.5, MUTED); return true; }
+        It::Qr => { a.share.draw_qr(pm, (x, y, w), 8.0 * s); return true; }
         It::Track => { fill(pm, rrect(x, y, w, h, 7.0 * s), col(255, 255, 255, 15)); return true; }
         It::Btn(act) => act,
         _ => return false,
@@ -97,17 +137,21 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
         OpenFolder => Some(("열기".into(), false)),
         PickFolder => Some(("변경".into(), false)),
         Effect(_) => Some((a.fx.amount(), false)),
+        FontPage(_) => Some((format!("{} / {}", a.font_page + 1, font_pages()), false)),
+        ShareCopy => Some((a.share.label(), false)),
         _ => None,
     };
     if let Some((label, on)) = cell {
-        if matches!(act, OpenFolder | PickFolder | Effect(20 | 21)) {
+        if matches!(act, OpenFolder | PickFolder | Effect(20 | 21) | FontPage(-1 | 1) | ShareCopy) {
             fill(pm, rrect(x, y + 3.0 * s, w, h - 6.0 * s, 7.0 * s), col(255, 255, 255, if hover { 50 } else { 32 }));
-        } else if on || hover && act != Effect(0) {
+        } else if on || hover && !matches!(act, Effect(0) | FontPage(0)) {
             fill(pm, rrect(x + 2.0 * s, y + 5.0 * s, w - 4.0 * s, h - 10.0 * s, 5.0 * s), if on { col(79, 124, 255, 255) } else { col(255, 255, 255, 26) });
         }
         match act {
             Effect(20) => image(pm, "minus", x + w / 2.0, FG),
             Effect(21) => image(pm, "plus", x + w / 2.0, FG),
+            FontPage(-1) => image(pm, "chevron-left", x + w / 2.0, FG),
+            FontPage(1) => image(pm, "chevron-right", x + w / 2.0, FG),
             _ => text::draw_ui(pm, &label, x + w / 2.0, cy, 12.5 * s, 0.5, if on { [255; 3] } else { FG }),
         }
         return true;
@@ -124,8 +168,11 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
         Lesson(30) => ("play", "최근 판서 재생", FG),
         Shortcuts => ("keyboard", "단축키", FG),
         Close => ("power", "Inkboard 종료", RED),
-        Back => ("chevron-left", "글꼴", FG),
-        FontPick => ("search", "다른 글꼴 찾기…", FG),
+        ShareMenu => ("share", "화면 공유", FG),
+        ShareOn => ("share", "브라우저에서 보기", FG),
+        Back => ("chevron-left", match a.fly { Some(Fly::Share) => "화면 공유", Some(Fly::Fonts) => "모든 글꼴", _ => "글꼴" }, FG),
+        FontAny(_) => ("check", "", BLUE),
+        FontPick => ("search", "모든 글꼴", FG),
         FontChoice(_) => ("check", "", BLUE),
         _ => return false, // 툴바 버튼
     };
@@ -135,17 +182,26 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
             if text::is_current(i) { image(pm, name, left + 8.0 * s, color); }
             text::draw_choice(pm, i, left + 27.0 * s, cy, 15.0 * s, FG);
         }
+        FontAny(i) => {
+            if text::current_any() == Some(i) { image(pm, name, left + 8.0 * s, color); }
+            text::draw_any(pm, i, left + 27.0 * s, cy, 15.0 * s, right - left - 27.0 * s, FG);
+        }
         _ => title(pm, name, label, color),
     }
     match act {
-        Lesson(id @ (25 | 29 | 32)) => {
-            let on = lesson::is_on(a, id);
+        Lesson(25 | 29 | 32) | ShareOn => {
+            let on = if let Lesson(id) = act { lesson::is_on(a, id) } else { a.share.on() };
             fill(pm, rrect(right - 32.0 * s, cy - 9.0 * s, 32.0 * s, 18.0 * s, 9.0 * s), if on { col(79, 124, 255, 255) } else { col(255, 255, 255, 46) });
+            if act == ShareOn && on { text::draw_ui(pm, &format!("{}명 보는 중", a.share.viewers()), right - 42.0 * s, cy, 12.5 * s, 1.0, BLUE); }
             fill(pm, PathBuilder::from_circle(right - if on { 9.0 } else { 23.0 } * s, cy, 6.5 * s), col(255, 255, 255, 255));
         }
         FontMenu => {
             image(pm, "chevron-right", right - 3.0 * s, MUTED);
             text::draw_current(pm, right - 15.0 * s, cy, 13.0 * s, 170.0 * s, MUTED);
+        }
+        ShareMenu => {
+            image(pm, "chevron-right", right - 3.0 * s, MUTED);
+            if a.share.on() { text::draw_ui(pm, &format!("{}명 보는 중", a.share.viewers()), right - 15.0 * s, cy, 12.5 * s, 1.0, BLUE); }
         }
         Shortcuts if a.keys.conflicts() > 0 => text::draw_ui(pm, &format!("충돌 {}", a.keys.conflicts()), right, cy, 12.5 * s, 1.0, ORANGE),
         _ => {}

@@ -1,21 +1,5 @@
-//! 색, 글꼴, 파일, 폴더를 고르는 시스템 대화상자. macOS용 `choose_*`는 `mac`에 있다.
+//! 파일과 폴더를 고르는 시스템 대화상자. macOS용 `choose_*`는 `mac`에 있다.
 use crate::*;
-
-/// `i`번 색상 칸의 색을 바꾸고 그 색으로 쓴다.
-pub unsafe fn pick_custom_color(a: &mut App, i: usize) {
-    close_fly(a);
-    take_keys();
-    let color = choose_color(a.toolbar, a.palette[i]);
-    give_back_keys();
-    if let Some(c) = color {
-        a.palette[i] = c;
-        a.color = i;
-        select::apply_style(a, true, false);
-        save_palette(&a.palette);
-        pen_if_idle(a);
-    }
-    a.refresh_toolbar();
-}
 
 pub fn open_capture_folder() {
     let dir = capture_dir();
@@ -51,35 +35,6 @@ pub use win::*;
 #[cfg(windows)]
 mod win {
     use super::*;
-    use windows_sys::Win32::UI::Controls::Dialogs::*;
-
-    pub fn until_null(s: &[u16]) -> String { String::from_utf16_lossy(s.split(|&c| c == 0).next().unwrap_or(s)) }
-
-    pub unsafe fn choose_color(owner: HWND, c: [u8; 3]) -> Option<[u8; 3]> {
-        static mut CUSTOM: [u32; 16] = [0x00ffffff; 16];
-        let mut cc: CHOOSECOLORW = std::mem::zeroed();
-        cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
-        cc.hwndOwner = owner;
-        cc.rgbResult = rgb(c[0], c[1], c[2]);
-        cc.lpCustColors = std::ptr::addr_of_mut!(CUSTOM) as *mut u32;
-        cc.Flags = CC_RGBINIT | CC_FULLOPEN;
-        if ChooseColorW(&mut cc) == 0 { return None; }
-        let v = cc.rgbResult;
-        Some([v as u8, (v >> 8) as u8, (v >> 16) as u8])
-    }
-
-    pub unsafe fn choose_font(owner: HWND, current: &str) -> Option<String> {
-        let mut lf: LOGFONTW = std::mem::zeroed();
-        for (to, c) in lf.lfFaceName.iter_mut().take(31).zip(current.encode_utf16()) { *to = c; }
-        lf.lfHeight = -20;
-        let mut cf: CHOOSEFONTW = std::mem::zeroed();
-        cf.lStructSize = std::mem::size_of::<CHOOSEFONTW>() as u32;
-        cf.hwndOwner = owner;
-        cf.lpLogFont = &mut lf;
-        cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOSIZESEL | CF_NOSTYLESEL | CF_NOSCRIPTSEL;
-        (ChooseFontW(&mut cf) != 0).then(|| until_null(&lf.lfFaceName))
-    }
-
     pub unsafe fn choose_pdf(owner: HWND) -> Option<String> { choose_path(owner, None) }
 
     pub unsafe fn choose_folder(owner: HWND, start: &std::path::Path) -> Option<String> {

@@ -185,7 +185,7 @@ impl Tape {
 mod tests {
     use super::*;
     fn stroke(x: f32) -> Rc<Shape> {
-        Rc::new(Shape { tool: Tool::Pen, width: 2., pts: vec![(x, 2.)], color: [0; 3], font: 0, text: String::new() })
+        Rc::new(Shape { tool: Tool::Pen, width: 2., pts: vec![(x, 2.)], color: [0; 3], font: 0, rich: false, text: String::new() })
     }
 
     #[test]
@@ -288,7 +288,7 @@ mod tests {
         config::remove(FILE);
         let mut t = Tape::default();
         assert!(!t.play());
-        let text = Rc::new(Shape { tool: Tool::Text, width: 20., pts: vec![(5., 5.), (9., 9.)], color: [0; 3], font: 0, text: "가".into() });
+        let text = Rc::new(Shape { tool: Tool::Text, width: 20., pts: vec![(5., 5.), (9., 9.)], color: [0; 3], font: 0, rich: false, text: "가".into() });
         t.start(&[stroke(1.), text]);
         t.stop();
         let saved: Saved = serde_json::from_str(&config::read(FILE).unwrap()).unwrap();

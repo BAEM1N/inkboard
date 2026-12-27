@@ -27,12 +27,21 @@ pub struct FontFile { bytes: Cow<'static, [u8]>, index: u32 }
 pub type Font = Arc<FontFile>;
 
 impl FontFile {
+    /// 같은 글꼴인지 가리는 값. 읽은 글꼴은 끝날 때까지 버리지 않는다
+    pub fn id(&self) -> (usize, u32) { (self.bytes.as_ptr() as usize, self.index) }
+
     fn new(bytes: impl Into<Cow<'static, [u8]>>, index: u32) -> Option<Self> {
         let f = Self { bytes: bytes.into(), index };
         FontRef::from_index(&f.bytes, index).is_ok().then_some(f)
     }
 
     fn read(path: &Path, index: u32) -> Option<Self> { Self::new(std::fs::read(path).ok()?, index) }
+
+    fn korean_name(&self) -> Option<String> {
+        let font = FontRef::from_index(&self.bytes, self.index).ok()?;
+        let names = font.localized_strings(skrifa::string::StringId::FAMILY_NAME);
+        names.into_iter().find(|n| n.language().is_some_and(|l| l.starts_with("ko"))).map(|n| n.to_string())
+    }
 
     fn face(&self) -> Face<'_> {
         let font = FontRef::from_index(&self.bytes, self.index).expect("읽을 때 확인한 글꼴");
@@ -43,7 +52,7 @@ impl FontFile {
 }
 
 /// 읽은 글꼴 하나와 굵기
-struct Face<'a> { font: FontRef<'a>, at: Location }
+pub struct Face<'a> { font: FontRef<'a>, at: Location }
 
 impl Face<'_> {
     fn glyph(&self, c: char) -> Option<GlyphId> { self.font.charmap().map(c).filter(|id| id.to_u32() != 0) }
@@ -59,7 +68,7 @@ impl Face<'_> {
     }
 }
 
-static MAIN: FontFile = FontFile { bytes: Cow::Borrowed(MONOPLEX), index: 0 };
+pub static MAIN: FontFile = FontFile { bytes: Cow::Borrowed(MONOPLEX), index: 0 };
 /// 설정 패널의 글꼴. 패널의 문구에 나오는 글자만 들어 있다 (assets/fonts/ui-font.py)
 static UI: FontFile = FontFile { bytes: Cow::Borrowed(include_bytes!("../assets/fonts/InkboardUI-Medium.ttf")), index: 0 };
 
@@ -180,21 +189,71 @@ fn best_match<'a>(list: &'a [(String, String)], face: &str) -> Option<(&'a str, 
 
 fn remember(face: &str, path: &Path, index: u32) { config::save(FILE, format!("{face}|{}|{index}", path.display())); }
 
-/// 설정 → 글꼴 → 다른 글꼴 찾기
-pub unsafe fn pick_font(a: &mut App) {
-    close_fly(a);
-    let current = { let f = fonts(); f.list[f.cur].0.clone() };
-    take_keys();
-    let face = choose_font(a.toolbar, &current);
-    give_back_keys();
-    let Some(face) = face else { return };
-    let Some((path, index)) = finder()(&face) else {
-        return warn(a.toolbar, &format!("'{face}' 글꼴 파일을 찾지 못했습니다.\n다른 글꼴을 선택해 주세요."));
-    };
-    let loaded = fonts().read(&face, &path, index);
-    let Some(i) = loaded else { return warn(a.toolbar, &format!("'{face}' 글꼴 파일을 읽지 못했습니다.")) };
-    fonts().cur = i;
-    remember(&face, &path, index);
+// ───────────── 모든 글꼴 목록 ─────────────
+
+/// 깔려 있는 글꼴의 이름. 처음 볼 때 한 번 찾는다.
+fn any() -> &'static [String] {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        #[cfg(windows)]
+        let mut list = families(&installed());
+        #[cfg(target_os = "macos")]
+        let mut list = font_families();
+        list.sort_by_key(|f| f.to_lowercase());
+        list.dedup();
+        list
+    })
+}
+
+/// 굵게와 기울임을 뺀 글꼴 이름. 윤곽선 글꼴만 남긴다.
+#[cfg(windows)]
+fn families(list: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    for (name, file) in list {
+        let ext = file.rsplit('.').next().unwrap_or("").to_lowercase();
+        if !["ttf", "ttc", "otf", "otc"].contains(&ext.as_str()) { continue; }
+        for part in name.split(" (").next().unwrap_or("").split(" & ") {
+            let mut face = part.trim();
+            while let Some(f) = ["Regular", "Bold", "Italic", "Oblique"].iter().find_map(|s| face.strip_suffix(s)?.strip_suffix(' ')) { face = f.trim_end(); }
+            if !face.is_empty() { names.push(face.into()); }
+        }
+    }
+    names
+}
+
+pub fn any_count() -> usize { any().len() }
+
+/// 지금 쓰는 글꼴이 목록의 몇 번째인지
+pub fn current_any() -> Option<usize> {
+    let face = { let f = fonts(); f.list[f.cur].0.clone() };
+    any().iter().position(|f| *f == face)
+}
+
+pub unsafe fn choose_any(a: &App, i: usize) {
+    let Some(face) = any().get(i) else { return };
+    let found = finder()(face).and_then(|(path, index)| {
+        let n = fonts().read(face, &path, index)?;
+        remember(face, &path, index);
+        Some(n)
+    });
+    match found { Some(n) => fonts().cur = n, None => warn(a.toolbar, &format!("'{face}' 글꼴을 읽지 못했습니다.")) }
+}
+
+/// 목록 한 줄: 글꼴 이름을 그 글꼴로 보여 준다. 우리말 이름이 있으면 그것을 쓰고, 읽지 못하는 글꼴은 기본 글꼴로 적는다.
+pub fn draw_any(pm: &mut PixmapMut, i: usize, x: f32, cy: f32, px: f32, max: f32, color: [u8; 3]) {
+    thread_local!(static ROWS: std::cell::RefCell<HashMap<usize, Rc<(Line, f32)>>> = Default::default());
+    let Some(face) = any().get(i) else { return };
+    let done = ROWS.with_borrow(|r| r.get(&i).cloned());
+    let row = done.unwrap_or_else(|| {
+        let file = finder()(face).and_then(|(path, index)| FontFile::read(&path, index));
+        let label = file.as_ref().and_then(FontFile::korean_name).unwrap_or_else(|| face.clone());
+        let faces = faces(file.as_ref().unwrap_or(&MAIN), &label);
+        let row = Rc::new((Line::new(&faces, &label), drop_of(&faces[0])));
+        ROWS.with_borrow_mut(|r| r.insert(i, row.clone()));
+        row
+    });
+    let px = px.min(max / row.0.width.max(0.1));
+    row.0.draw(pm, x, cy + row.1 * px, px, color, Transform::identity());
 }
 
 // ───────────── 그리기 ─────────────
@@ -209,7 +268,7 @@ const SPARE_FACES: [&str; 2] = ["Apple SD Gothic Neo", "Apple Symbols"];
 static SPARES: [OnceLock<Option<FontFile>>; 2] = [const { OnceLock::new() }; 2];
 
 /// 글을 그릴 글꼴. 앞 글꼴에 없는 글자는 뒤 글꼴로 그린다.
-fn faces<'a>(f: &'a FontFile, text: &str) -> Vec<Face<'a>> {
+pub fn faces<'a>(f: &'a FontFile, text: &str) -> Vec<Face<'a>> {
     let mut list = vec![f.face(), MAIN.face()];
     for (name, spare) in SPARE_FACES.iter().zip(&SPARES) {
         if text.chars().all(|c| hidden(c) || list.iter().any(|f| f.glyph(c).is_some())) { break; }
@@ -223,7 +282,7 @@ fn faces<'a>(f: &'a FontFile, text: &str) -> Vec<Face<'a>> {
 fn hidden(c: char) -> bool { c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}') }
 
 /// 한 줄의 글자를 차례로 넘기고 줄의 폭을 돌려준다.
-fn walk(faces: &[Face], line: &str, mut each: impl FnMut(&Face, GlyphId, f32)) -> f32 {
+pub fn walk(faces: &[Face], line: &str, mut each: impl FnMut(&Face, GlyphId, f32)) -> f32 {
     let mut x = 0.0;
     for c in line.chars() {
         let (c, times) = if c == '\t' { (' ', 4.0) } else { (c, 1.0) };
@@ -251,10 +310,10 @@ impl OutlinePen for Pen {
 }
 
 /// 한 줄의 외곽선. 원점은 기준선의 왼쪽 끝이다.
-struct Line { path: Option<tiny_skia::Path>, width: f32 }
+pub struct Line { pub path: Option<tiny_skia::Path>, pub width: f32 }
 
 impl Line {
-    fn new(faces: &[Face], text: &str) -> Self {
+    pub fn new(faces: &[Face], text: &str) -> Self {
         let mut pen = Pen { path: PathBuilder::new(), x: 0.0, k: 0.0 };
         let width = walk(faces, text, |f, id, x| {
             (pen.x, pen.k) = (x, 1.0 / f.em());
@@ -271,13 +330,13 @@ impl Line {
 }
 
 /// 기준선 위 높이, 아래 높이, 줄 간격
-fn heights(f: &Face) -> (f32, f32, f32) {
+pub fn heights(f: &Face) -> (f32, f32, f32) {
     let m = f.font.metrics(Size::unscaled(), &f.at);
     let (up, down, gap, em) = (m.ascent, -m.descent, m.leading, f.em());
     (up / em, down / em, ((up + down + gap) / em).max(1.0))
 }
 
-/// `px` 크기로 쓴 글자가 차지하는 폭과 높이
+/// `px` 크기로 쓴 그대로의 글자가 차지하는 폭과 높이
 pub fn measure(i: usize, text: &str, px: f32) -> (f32, f32) {
     let f = font(i);
     let faces = faces(&f, text);
@@ -288,7 +347,13 @@ pub fn measure(i: usize, text: &str, px: f32) -> (f32, f32) {
 
 /// 글자 도형의 상자를 글자 크기에 맞춘다.
 pub fn fit(s: &mut Shape) {
-    let ((w, h), o) = (measure(s.font, &s.text, s.width), s.pts[0]);
+    let o = s.pts[0];
+    let (w, h) = if s.rich {
+        let p = markup::page(&font(s.font), &s.text);
+        (p.width * s.width, p.height * s.width)
+    } else {
+        measure(s.font, &s.text, s.width)
+    };
     s.pts = vec![o, (o.0 + w, o.1 + h)];
 }
 
@@ -296,6 +361,7 @@ pub fn draw_text(pm: &mut PixmapMut, s: &Shape, t: Transform) { draw_with_font(p
 
 pub fn draw_with_font(pm: &mut PixmapMut, s: &Shape, t: Transform, f: &FontFile) {
     let Some(&(x, y)) = s.pts.first() else { return };
+    if s.rich { return markup::page(f, &s.text).draw(pm, (x, y), s.width, s.color, t); }
     let faces = faces(f, &s.text);
     let (up, _, step) = heights(&faces[0]);
     for (n, line) in s.text.split('\n').enumerate() {
@@ -344,15 +410,22 @@ fn box_colors(a: &App, c: [u8; 3]) -> (u32, u32) {
 
 static mut OLD_EDIT_PROC: isize = 0;
 
-/// 누른 자리에 입력 상자를 연다.
+/// 누른 자리에 입력 상자를 연다. 이미 쓴 글을 누르면 그 글을 고친다.
 pub unsafe fn begin_text(a: &mut App, p: (f32, f32)) {
     // 이어서 다음 상자를 열 때는 키보드를 돌려줬다가 다시 가져오지 않는다
     close_box(a);
-    a.text_origin = p;
-    a.text_px = TEXT_SIZES[a.size] * GetDpiForWindow(a.overlay).max(96) as f32 / 96.0;
-    a.text_color = a.palette[a.color];
+    a.text_old = a.shapes.iter().rev().find(|s| s.tool == Tool::Text && shape_hit(s, p, 0.0)).cloned();
+    match &a.text_old {
+        Some(s) => (a.text_origin, a.text_px, a.text_color) = (s.pts[0], s.width, s.color),
+        None => {
+            a.text_origin = p;
+            a.text_px = TEXT_SIZES[a.size] * GetDpiForWindow(a.overlay).max(96) as f32 / 96.0;
+            a.text_color = a.palette[a.color];
+        }
+    }
+    let p = a.text_origin;
     let win = window::create("InkboardTextBox", "", textbox_proc, IDC_IBEAM, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, a.overlay);
-    if win.is_null() { return give_back_keys(); }
+    if win.is_null() { a.text_old = None; return give_back_keys(); }
     let m = a.monitors[a.mon_idx];
     SetWindowPos(win, null_mut(), m.left + p.0 as i32 - 4, m.top + p.1 as i32 - 3, 100, 40, SWP_NOACTIVATE | SWP_NOZORDER);
     let edit = CreateWindowExW(
@@ -360,12 +433,17 @@ pub unsafe fn begin_text(a: &mut App, p: (f32, f32)) {
         WS_CHILD | WS_VISIBLE | (ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
         2, 2, 96, 36, win, null_mut(), GetModuleHandleW(null()), null(),
     );
-    let face = { let f = fonts(); wide(&f.list[f.cur].0) };
+    let i = box_font(a);
+    let face = { let f = fonts(); wide(&f.list.get(i).unwrap_or(&f.list[0]).0) };
     a.text_font = CreateFontW(-(a.text_px.round() as i32), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
     a.text_brush = CreateSolidBrush(box_colors(a, a.text_color).1);
     (a.text_win, a.text_edit) = (win, edit);
     SendMessageW(edit, WM_SETFONT, a.text_font as WPARAM, 1);
     SendMessageW(edit, 0x00D3 /* EM_SETMARGINS */, 3, 0);
+    if let Some(s) = &a.text_old {
+        SetWindowTextW(edit, wide(&s.text.replace('\n', "\r\n")).as_ptr());
+        SendMessageW(edit, 0x00B1 /* EM_SETSEL */, i32::MAX as WPARAM, i32::MAX as LPARAM);
+    }
     OLD_EDIT_PROC = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as usize as isize);
     resize_box(a);
     take_keys();
@@ -373,6 +451,9 @@ pub unsafe fn begin_text(a: &mut App, p: (f32, f32)) {
     SetForegroundWindow(win);
     SetFocus(edit);
 }
+
+/// 입력 상자의 글꼴. 고치는 글은 쓸 때의 글꼴을 지킨다
+fn box_font(a: &App) -> usize { a.text_old.as_ref().map_or_else(|| fonts().cur, |s| s.font) }
 
 unsafe fn get_text(edit: HWND) -> String {
     let n = GetWindowTextLengthW(edit);
@@ -384,10 +465,14 @@ unsafe fn get_text(edit: HWND) -> String {
 unsafe fn resize_box(a: &mut App) {
     if a.text_win.is_null() { return; }
     let t = get_text(a.text_edit);
-    let cur = fonts().cur;
-    let (w, h) = measure(cur, if t.is_empty() { " " } else { &t }, a.text_px);
+    let (w, h) = measure(box_font(a), if t.is_empty() { " " } else { &t }, a.text_px);
     let bw = (w + a.text_px * 1.5).max(a.text_px * 5.0) as i32 + 10;
     let bh = h.max(a.text_px * 1.3) as i32 + 8;
+    // 고치는 동안 아래의 글이 비쳐 보이지 않게 덮는다
+    let (bw, bh) = match &a.text_old {
+        Some(s) => (bw.max((s.pts[1].0 - s.pts[0].0) as i32 + 12), bh.max((s.pts[1].1 - s.pts[0].1) as i32 + 10)),
+        None => (bw, bh),
+    };
     SetWindowPos(a.text_win, null_mut(), 0, 0, bw, bh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     MoveWindow(a.text_edit, 2, 2, bw - 4, bh - 4, 1);
 }
@@ -408,13 +493,25 @@ unsafe fn close_box(a: &mut App) {
     DestroyWindow(win);
     DeleteObject(std::mem::replace(&mut a.text_font, null_mut()));
     DeleteObject(std::mem::replace(&mut a.text_brush, null_mut()));
-    if text.is_empty() { return; }
-    let font = fonts().cur;
-    let mut s = Shape { tool: Tool::Text, color: a.text_color, width: a.text_px, pts: vec![a.text_origin], text, font };
+    let font = box_font(a);
+    let old = a.text_old.take();
+    // 고치는 사이에 되돌리기 등으로 사라졌으면 새로 쓴 글로 남긴다
+    let at = old.as_ref().and_then(|old| a.shapes.iter().position(|s| Rc::ptr_eq(s, old)));
+    if text.is_empty() && at.is_none() || old.is_some_and(|s| at.is_some() && s.text == text) { return; }
+    let mut s = Shape { tool: Tool::Text, color: a.text_color, width: a.text_px, pts: vec![a.text_origin], text, font, rich: true };
     fit(&mut s);
-    a.add_shape(s);
-    a.present_partial();
+    write(a, at, s);
     a.refresh_history();
+}
+
+/// 쓴 글을 판서로 남긴다. `at`이 있으면 그 자리의 글을 바꾸고, 다 지웠으면 없앤다.
+fn write(a: &mut App, at: Option<usize>, s: Shape) {
+    let Some(i) = at else { a.add_shape(s); return a.present_partial() };
+    let old = a.shapes.clone();
+    a.snapshot();
+    if s.text.is_empty() { a.shapes.remove(i); } else { a.shapes[i] = Rc::new(s); }
+    a.rebuild_changes(&old);
+    a.present_partial();
 }
 
 unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -542,6 +639,17 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn installed_families() {
+        let list = [("Arial (TrueType)", "arial.ttf"), ("Arial Bold Italic (TrueType)", "arialbi.ttf"), ("Arial Black (TrueType)", "ariblk.ttf"),
+            ("Gulim & GulimChe (TrueType)", "gulim.ttc"), ("Courier 10,12,15", "COURE.FON"), ("Noto Sans KR Regular (OpenType)", "n.otf")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(families(&list), ["Arial", "Arial", "Arial Black", "Gulim", "GulimChe", "Noto Sans KR"]);
+        // 이 PC의 목록을 그려 본다. 읽지 못하는 글꼴이 있어도 멈추지 않는다
+        let mut pix = Pixmap::new(320, 30).unwrap();
+        for i in 0..any_count().min(30) { draw_any(&mut pix.as_mut(), i, 0.0, 15.0, 15.0, 300.0, [255; 3]); }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn closest_installed_font() {
         let list = [("Gulim & GulimChe & Dotum (TrueType)", "gulim.ttc"), ("Noto Sans KR Bold (TrueType)", "b.ttf"),
             ("Noto Sans KR Regular (TrueType)", "C:\\f\\r.ttf"), ("Malgun Gothic Bold (TrueType)", "malgunbd.ttf"), ("Malgun Gothic (TrueType)", "malgun.ttf")]
@@ -555,7 +663,7 @@ mod tests {
 
     #[test]
     fn font_numbers_are_saved_by_name() {
-        let text = |font| Shape { tool: Tool::Text, color: [0; 3], width: 20.0, pts: vec![(3.0, 4.0)], text: "가나\n다".into(), font };
+        let text = |font| Shape { tool: Tool::Text, color: [0; 3], width: 20.0, pts: vec![(3.0, 4.0)], text: "가나\n다".into(), font, rich: false };
         let line = Shape { tool: Tool::Line, ..text(0) };
         assert!(faces_in([&line].into_iter()).is_empty());
         assert_eq!(faces_in([&line, &text(0)].into_iter()), [DEFAULT_FACE]);
@@ -586,7 +694,7 @@ mod tests {
     fn text_updates_match_a_full_redraw() {
         let mut a = App::for_test(400, 300);
         for (i, y) in [20.3, 77.7, 140.5].into_iter().enumerate() {
-            let mut s = Shape { tool: Tool::Text, color: [200, 90, 30], width: 19.5 + 8.0 * i as f32, pts: vec![(30.6, y)], text: "판서 gjy\nInk".into(), font: 0 };
+            let mut s = Shape { tool: Tool::Text, color: [200, 90, 30], width: 19.5 + 8.0 * i as f32, pts: vec![(30.6, y)], text: "판서 gjy\nInk".into(), font: 0, rich: false };
             fit(&mut s);
             a.add_shape(s);
             a.present_partial();
@@ -601,5 +709,33 @@ mod tests {
         a.assert_screen();
         a.do_undo();
         a.assert_screen();
+    }
+
+    /// 쓴 글을 고치면 그 자리에서 바뀌고, 한 번에 되돌아간다.
+    #[test]
+    fn rewriting_text_replaces_it() {
+        let mut a = App::for_test(500, 300);
+        let mut s = Shape { tool: Tool::Text, color: [20, 90, 200], width: 24.0, pts: vec![(30.0, 40.0)], text: "**가** $x^2$".into(), font: 0, rich: true };
+        fit(&mut s);
+        write(&mut a, None, s.clone());
+        a.assert_screen();
+        s.text = "$$\\frac{1}{2}$$\n- 나".into();
+        fit(&mut s);
+        write(&mut a, Some(0), s.clone());
+        assert_eq!((a.shapes.len(), a.shapes[0].text.as_str()), (1, s.text.as_str()));
+        a.assert_screen();
+        s.text.clear();
+        write(&mut a, Some(0), s);
+        assert!(a.shapes.is_empty());
+        a.assert_screen();
+        a.do_undo();
+        a.do_undo();
+        assert_eq!(a.shapes[0].text, "**가** $x^2$");
+        a.assert_screen();
+        // 1.2까지 저장한 글자는 쓴 그대로 읽는다
+        let mut old = serde_json::to_value(&*a.shapes[0]).unwrap();
+        old.as_object_mut().unwrap().remove("rich");
+        let old: Shape = serde_json::from_value(old).unwrap();
+        assert!(!old.rich && a.shapes[0].rich);
     }
 }

@@ -31,7 +31,7 @@ fn device(r: &RECT) -> Option<String> {
         let mut d: DISPLAY_DEVICEW = std::mem::zeroed();
         d.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
         let found = EnumDisplayDevicesW(mi.szDevice.as_ptr(), 0, &mut d, EDD_GET_DEVICE_INTERFACE_NAME) != 0;
-        Some(until_null(&d.DeviceID)).filter(|name| found && !name.is_empty())
+        d.DeviceID.split(|&c| c == 0).next().map(String::from_utf16_lossy).filter(|name| found && !name.is_empty())
     }
 }
 #[cfg(target_os = "macos")]

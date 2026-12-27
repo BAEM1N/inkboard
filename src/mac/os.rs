@@ -45,6 +45,7 @@ pub unsafe fn MonitorFromWindow(h: HWND, _: u32) -> HMONITOR {
     GetWindowRect(h, &mut r);
     nearest(r)
 }
+pub unsafe fn MonitorFromPoint(p: POINT, _: u32) -> HMONITOR { nearest(RECT { left: p.x, top: p.y, right: p.x + 1, bottom: p.y + 1 }) }
 pub unsafe fn MonitorFromRect(r: *const RECT, _: u32) -> HMONITOR { nearest(*r) }
 pub unsafe fn PtInRect(r: *const RECT, p: POINT) -> BOOL {
     let r = &*r;
@@ -125,6 +126,7 @@ fn down(vk: u16) -> bool {
             VK_SHIFT | 0xA0 | 0xA1 => flags & (1 << 17) != 0,
             VK_CONTROL | 0xA2 | 0xA3 => flags & (1 << 18) != 0,
             VK_MENU | 0xA4 | 0xA5 => flags & (1 << 19) != 0,
+            VK_LWIN => flags & (1 << 20) != 0,
             _ => mac_from_vk(vk).is_some_and(|k| CGEventSourceKeyState(0, k)),
         }
     }
@@ -229,32 +231,13 @@ pub fn init_env() {
 }
 pub fn open_path(p: &Path) { let _ = std::process::Command::new("open").arg(p).spawn(); }
 
-/// 누른 버튼의 번호를 돌려준다. Enter를 누르면 첫 버튼이다.
-pub unsafe fn alert(title: &str, text: &str, warn: bool, buttons: &[&str]) -> isize {
-    with_modal(|| {
-        let a: *mut AnyObject = msg_send![class!(NSAlert), new];
-        let _: () = msg_send![a, setMessageText: ns_str(title)];
-        let _: () = msg_send![a, setInformativeText: ns_str(text)];
-        let _: () = msg_send![a, setAlertStyle: if warn { 0usize } else { 1usize }];
-        for b in buttons { let _: *mut AnyObject = msg_send![a, addButtonWithTitle: ns_str(b)]; }
-        crate::mac::activate_app();
-        let pressed: isize = msg_send![a, runModal];
-        pressed - 1000 // NSAlertFirstButtonReturn
-    })
-}
-
-/// AppleScript 대화상자 (색·폴더·파일 고르기). 취소하면 None
+/// AppleScript 대화상자 (폴더·파일 고르기). 취소하면 None
 pub fn osascript(script: &str) -> Option<String> {
     let out = unsafe { with_modal(|| std::process::Command::new("osascript").arg("-e").arg(script).output()) }.ok()?;
     if !out.status.success() { return None; }
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 fn quote(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
-pub fn choose_color(_: HWND, c: [u8; 3]) -> Option<[u8; 3]> {
-    let s = osascript(&format!("choose color default color {{{}, {}, {}}}", c[0] as u32 * 257, c[1] as u32 * 257, c[2] as u32 * 257))?;
-    let v: Vec<u32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    (v.len() == 3).then(|| [(v[0] / 257) as u8, (v[1] / 257) as u8, (v[2] / 257) as u8])
-}
 pub fn choose_folder(_: HWND, start: &Path) -> Option<String> {
     let _ = std::fs::create_dir_all(start);
     osascript(&format!("POSIX path of (choose folder with prompt \"{}\" default location (POSIX file \"{}\"))", quote("캡처 저장 폴더 선택"), quote(&start.to_string_lossy())))
@@ -263,13 +246,6 @@ pub fn choose_folder(_: HWND, start: &Path) -> Option<String> {
 pub fn choose_pdf(_: HWND) -> Option<String> {
     osascript("POSIX path of (choose file with prompt \"판서할 PDF를 고르세요\" of type {\"com.adobe.pdf\"})")
 }
-pub fn choose_font(_: HWND, _current: &str) -> Option<String> { choose_from("판서 글꼴을 고르세요", &font_families()) }
-fn choose_from(prompt: &str, items: &[String]) -> Option<String> {
-    let list: Vec<String> = items.iter().map(|s| format!("\"{}\"", quote(s))).collect();
-    let r = osascript(&format!("choose from list {{{}}} with prompt \"{}\"", list.join(", "), quote(prompt)))?;
-    (r != "false").then_some(r)
-}
-
 // ───────────── 클립보드 ─────────────
 
 pub unsafe fn copy_png(png: &[u8]) -> bool {
@@ -278,6 +254,14 @@ pub unsafe fn copy_png(png: &[u8]) -> bool {
     let data: *mut AnyObject = msg_send![class!(NSData), dataWithBytes: png.as_ptr() as *const c_void, length: png.len()];
     let ok: bool = msg_send![pb, setData: data, forType: ns_str("public.png")];
     ok
+}
+
+pub fn copy_text(_: HWND, text: &str) -> bool {
+    unsafe {
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let _: isize = msg_send![pb, clearContents];
+        msg_send![pb, setString: ns_str(text), forType: ns_str("public.utf8-plain-text")]
+    }
 }
 
 // ───────────── 화면 캡처 ─────────────

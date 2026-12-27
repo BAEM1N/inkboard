@@ -297,7 +297,7 @@ mod tests {
     use super::*;
     use std::rc::Rc;
     fn ink(x: f32) -> Shape {
-        Shape { tool: Tool::Line, width: 6., color: [220, 60, 40], pts: vec![(x, 6.), (x, 26.)], font: 0, text: String::new() }
+        Shape { tool: Tool::Line, width: 6., color: [220, 60, 40], pts: vec![(x, 6.), (x, 26.)], font: 0, rich: false, text: String::new() }
     }
     fn canvas(w: u32, h: u32) -> Pixmap {
         let mut image = Pixmap::new(w, h).unwrap();
@@ -452,7 +452,7 @@ mod tests {
                     width,
                     color,
                     text: text.into(),
-                    font: 0,
+                    font: 0, rich: false,
                 }],
             });
         };

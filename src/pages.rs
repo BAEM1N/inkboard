@@ -357,7 +357,7 @@ mod tests {
     use super::*;
 
     fn pen(x: f32, y: f32) -> Shape {
-        Shape { tool: Tool::Pen, width: 4., pts: vec![(x, y), (x + 30., y + 10.)], text: String::new(), font: 0, color: [0, 90, 200] }
+        Shape { tool: Tool::Pen, width: 4., pts: vec![(x, y), (x + 30., y + 10.)], text: String::new(), font: 0, rich: false, color: [0, 90, 200] }
     }
 
     #[test]

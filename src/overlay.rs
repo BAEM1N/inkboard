@@ -174,7 +174,7 @@ pub unsafe fn begin(a: &mut App, p: Pt, pen: bool) {
         t => {
             let pts = if freehand(t) { vec![p] } else { vec![p, p] };
             a.input.smooth = Smooth::start(p);
-            a.current = Some(Shape { tool: t, color: a.palette[a.color], width: stroke_width(t, a.size), pts, text: String::new(), font: 0 });
+            a.current = Some(Shape { tool: t, color: a.palette[a.color], width: stroke_width(t, a.size), pts, text: String::new(), font: 0, rich: false });
         }
     }
     SetCapture(a.overlay);

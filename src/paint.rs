@@ -136,14 +136,17 @@ pub fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, 
     let accent = col(0x4f, 0x7c, 0xff, 255);
     let hover_bg = col(255, 255, 255, 24);
     let isz = (bw.min(bh) * 0.66).min(24.0 * s);
-    let custom = a.palette[CUSTOM_SLOT];
-    if matches!(a.fly, Some(Fly::More | Fly::Font)) && settings::draw(pm, a, (x, y, bw, bh, it), s, hovered) { return; }
+    let custom = a.palette[a.pick_slot];
+    if matches!(a.fly, Some(Fly::More | Fly::Font | Fly::Fonts | Fly::Share)) && settings::draw(pm, a, (x, y, bw, bh, it), s, hovered) { return; }
     let act = match it {
-        It::Caption(..) | It::Track => return,
+        It::Caption(..) | It::Track | It::Note(_) | It::Qr => return,
         It::Sep => { fill(pm, Rect::from_xywh(x, y, bw.max(1.0), bh.max(1.0)).map(PathBuilder::from_rect), col(255, 255, 255, 26)); return; }
         It::Preview => {
             fill(pm, rrect(x, y, bw, bh, 5.0 * s), col(custom[0], custom[1], custom[2], 255));
             outline(pm, rrect(x + 0.5, y + 0.5, bw - 1.0, bh - 1.0, 5.0 * s), col(255, 255, 255, 60), 1.0);
+            let [r, g, b] = custom.map(|c| c as u32);
+            let ink = if r * 3 + g * 6 + b > 1400 { [28, 30, 35] } else { [255; 3] };
+            text::draw_ui(pm, &format!("#{r:02X}{g:02X}{b:02X}"), cx, cy, 12.0 * s, 0.5, ink);
             return;
         }
         It::Btn(act) => act,
@@ -152,7 +155,7 @@ pub fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, 
     // 색상 칸
     let swatch = match act {
         Act::Color(i) => Some((a.palette[i], a.color == i, i == CUSTOM_SLOT)),
-        Act::Preset(i) => Some((PRESETS[i], a.color == CUSTOM_SLOT && custom == PRESETS[i], false)),
+        Act::Preset(i) => Some((PRESETS[i], a.color == a.pick_slot && custom == PRESETS[i], false)),
         _ => None,
     };
     if let Some((c, sel, is_custom)) = swatch {
@@ -184,11 +187,6 @@ pub fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, 
             let c = hsv2rgb(a.pick_hsv.0, 1.0, 1.0);
             fill(pm, PathBuilder::from_circle(mx, y + bh / 2.0, bh / 2.0 + 2.0 * s), col(c[0], c[1], c[2], 255));
             outline(pm, PathBuilder::from_circle(mx, y + bh / 2.0, bh / 2.0 + 2.0 * s), col(255, 255, 255, 255), 2.0 * s);
-            return;
-        }
-        Act::CustomPick => {
-            fill(pm, rrect(x, y, bw, bh, 5.0 * s), if hovered { col(255, 255, 255, 40) } else { col(255, 255, 255, 18) });
-            icon(pm, lucide("pipette"), &fg, cx, cy, 14.0 * s);
             return;
         }
         _ => {}
@@ -272,7 +270,11 @@ pub fn draw_item(pm: &mut PixmapMut, a: &App, (x, y, bw, bh, it): Item, s: f32, 
         Act::Effect(18) => put(pm, "zoom-in"),
         Act::Effect(19) => put(pm, "maximize"),
         Act::Effect(22) => put(pm, "ban"),
-        Act::More => put(pm, "ellipsis"),
+        Act::More => {
+            put(pm, "ellipsis");
+            // 화면을 공유하는 중
+            if a.share.on() { fill(pm, PathBuilder::from_circle(cx + 12.0 * s, cy - 8.0 * s, 3.5 * s), col(79, 178, 134, 255)); }
+        }
         _ => {}
     }
 }

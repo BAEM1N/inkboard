@@ -617,6 +617,9 @@ pub fn run(file: Option<String>, at: Option<(i32, i32)>) {
         let win: *mut AnyObject = msg_send![win, initWithContentRect: frame, styleMask: (1usize | 2 | 4 | 8), backing: 2usize, defer: false];
         let _: () = msg_send![win, setFrame: frame, display: false];
         let _: () = msg_send![win, setCollectionBehavior: 128usize]; // 전체 화면 가능
+        // 제목줄도 어둡게
+        let dark: *mut AnyObject = msg_send![class!(NSAppearance), appearanceNamed: ns_str("NSAppearanceNameDarkAqua")];
+        let _: () = msg_send![win, setAppearance: dark];
         let _: () = msg_send![win, setReleasedWhenClosed: false];
         let _: () = msg_send![win, setDelegate: dlg];
         let _: () = msg_send![win, setMinSize: NSSize::new(320.0, 240.0)];

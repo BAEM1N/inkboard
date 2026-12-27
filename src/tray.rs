@@ -118,24 +118,105 @@ pub unsafe fn handle(a: &mut App, hwnd: HWND, msg: u32, lp: LPARAM) -> Option<LR
     Some(0)
 }
 
+// ───────────── 메뉴 (Windows) ─────────────
+
 #[cfg(windows)]
-unsafe fn menu(a: &mut App, hwnd: HWND) {
-    let m = CreatePopupMenu();
-    let add_item = |id: usize, s: &str| { AppendMenuW(m, MF_STRING, id, wide(s).as_ptr()); };
-    add_item(ID_TOOLBAR, if a.toolbar_hidden { "툴바 보이기" } else { "툴바 숨기기" });
-    add_item(ID_INK, if a.visible { "판서 숨기기" } else { "판서 보이기" });
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    add_item(ID_EXIT, "종료");
+const ROW: f32 = 34.0;
+#[cfg(windows)]
+const WIDTH: f32 = 176.0;
+/// 보일 이름과 아이콘. 줄의 순서대로다
+#[cfg(windows)]
+type Rows = [(usize, &'static str, &'static str); 3];
+
+#[cfg(windows)]
+struct Menu { hwnd: HWND, hover: Option<usize>, s: f32 }
+#[cfg(windows)]
+static mut MENU: Menu = Menu { hwnd: null_mut(), hover: None, s: 1.0 };
+
+#[cfg(windows)]
+fn rows(a: &App) -> Rows {
+    [
+        (ID_TOOLBAR, if a.toolbar_hidden { "툴바 보이기" } else { "툴바 숨기기" }, "ellipsis"),
+        (ID_INK, if a.visible { "판서 숨기기" } else { "판서 보이기" }, if a.visible { "eye-off" } else { "eye" }),
+        (ID_EXIT, "Inkboard 종료", "power"),
+    ]
+}
+
+#[cfg(windows)]
+pub fn draw_menu(a: &App, hover: Option<usize>, s: f32) -> Option<Pixmap> {
+    let mut pix = panel(((WIDTH + 2.0 * M) * s).ceil() as u32, ((3.0 * ROW + 12.0 + 2.0 * M) * s).ceil() as u32, s)?;
+    let mut pm = pix.as_mut();
+    for (i, (id, label, image)) in rows(a).into_iter().enumerate() {
+        let y = (M + 6.0 + i as f32 * ROW) * s;
+        if hover == Some(i) { fill(&mut pm, rrect((M + 6.0) * s, y, (WIDTH - 12.0) * s, ROW * s, 7.0 * s), col(255, 255, 255, 18)); }
+        let color = if id == ID_EXIT { settings::RED } else { settings::FG };
+        let [r, g, b] = if id == ID_EXIT { color } else { settings::MUTED };
+        icon(&mut pm, lucide(image), &hex(r, g, b), (M + 24.0) * s, y + ROW / 2.0 * s, 16.0 * s);
+        text::draw_ui(&mut pm, label, (M + 43.0) * s, y + ROW / 2.0 * s, 13.5 * s, 0.0, color);
+    }
+    Some(pix)
+}
+
+/// 커서 옆에 메뉴를 띄운다. 다른 곳을 누르거나 Esc를 누르면 닫힌다
+#[cfg(windows)]
+unsafe fn menu(a: &mut App, owner: HWND) {
+    let m = &mut *std::ptr::addr_of_mut!(MENU);
+    if !m.hwnd.is_null() { DestroyWindow(m.hwnd); }
     let mut p = POINT { x: 0, y: 0 };
     GetCursorPos(&mut p);
+    let hwnd = window::create("InkboardMenu", "Inkboard 메뉴", menu_proc, IDC_ARROW, LAYER, owner);
+    if hwnd.is_null() { return; }
+    // 그 모니터로 먼저 옮겨야 그 모니터의 배율을 얻는다
+    SetWindowPos(hwnd, null_mut(), p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+    *m = Menu { hwnd, hover: None, s: GetDpiForWindow(hwnd).max(96) as f32 / 96.0 };
+    let Some(pix) = draw_menu(a, None, m.s) else { DestroyWindow(hwnd); return };
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut mi);
+    let (w, h, edge, r) = (pix.width() as i32, pix.height() as i32, (M * m.s) as i32, mi.rcMonitor);
+    // 아래에 자리가 없으면 커서 위로
+    let y = if p.y - edge + h > r.bottom { p.y - h + edge } else { p.y - edge };
+    upload(hwnd, &pix, Some(POINT { x: (p.x - edge).min(r.right - w).max(r.left), y: y.max(r.top) }));
+    ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
-    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, hwnd, null());
-    PostMessageW(hwnd, WM_NULL, 0, 0);
-    DestroyMenu(m);
-    match cmd as usize {
-        ID_TOOLBAR => toggle(a),
-        ID_INK => { let v = !a.visible; a.set_visible(v); }
-        ID_EXIT => a.quit(),
-        _ => {}
+    SetFocus(hwnd);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let m = &mut *std::ptr::addr_of_mut!(MENU);
+    if !has_app() || m.hwnd != hwnd { return DefWindowProcW(hwnd, msg, w, l); }
+    let was = m.hover;
+    let mut pick = None;
+    match msg {
+        WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP => {
+            let (x, y) = (lo(l) / m.s - M, hi(l) / m.s - M - 6.0);
+            m.hover = ((0.0..WIDTH).contains(&x) && (0.0..3.0 * ROW).contains(&y)).then_some((y / ROW) as usize);
+            if msg == WM_MOUSEMOVE { track_leave(hwnd); } else { pick = m.hover; }
+        }
+        MOUSE_LEAVE => m.hover = None,
+        WM_KEYDOWN => match w as u16 {
+            VK_UP => m.hover = Some(was.map_or(2, |i| (i + 2) % 3)),
+            VK_DOWN => m.hover = Some(was.map_or(0, |i| (i + 1) % 3)),
+            VK_RETURN | VK_SPACE => pick = was,
+            VK_ESCAPE => { DestroyWindow(hwnd); return 0; }
+            _ => {}
+        },
+        WM_ACTIVATE if w & 0xffff == 0 => { PostMessageW(hwnd, WM_CLOSE, 0, 0); return 0; }
+        WM_DESTROY => { m.hwnd = null_mut(); return 0; }
+        _ => return DefWindowProcW(hwnd, msg, w, l),
     }
+    let a = app();
+    if let Some(i) = pick {
+        let id = rows(a)[i].0;
+        DestroyWindow(hwnd);
+        match id {
+            ID_TOOLBAR => toggle(a),
+            ID_INK => { let v = !a.visible; a.set_visible(v); }
+            _ => a.quit(),
+        }
+    } else if was != m.hover {
+        if let Some(pix) = draw_menu(a, m.hover, m.s) { upload(hwnd, &pix, None); }
+    }
+    0
 }

@@ -12,7 +12,7 @@
 toolbar · hotkeys · tray → main의 App → 위의 모든 것
 ```
 
-- 앱 상태는 `main.rs`의 `App` 하나에 있고, 창 메시지는 모두 한 스레드에서 처리합니다. 다른 스레드에서 도는 것은 GIF 저장(`export.rs`)과 PDF 그리기(`pdf.rs`)뿐이고, 둘 다 `App`을 만지지 않습니다.
+- 앱 상태는 `main.rs`의 `App` 하나에 있고, 창 메시지는 모두 한 스레드에서 처리합니다. 다른 스레드에서 도는 것은 GIF 저장(`export.rs`), PDF 그리기(`pdf.rs`), 화면 공유(`share.rs`)뿐이고, 모두 `App`을 만지지 않습니다.
 - PDF 뷰어는 같은 실행 파일을 `--pdf`로 켠 다른 프로세스입니다. 판서 앱에는 문서 번호, 쪽, 쪽의 자리만 알려 줍니다.
 - 공용 코드는 Win32 함수를 그대로 부릅니다. macOS에서는 `src/mac`이 같은 이름의 함수를 AppKit으로 구현합니다.
 
@@ -27,6 +27,7 @@ toolbar · hotkeys · tray → main의 App → 위의 모든 것
 | `correct.rs` | 도형 자동 보정 |
 | `select.rs` | 선택, 이동, 크기 바꾸기 |
 | `text.rs` | 글자 입력 상자와 글꼴 |
+| `markup.rs` | 글자 도구에 쓴 마크다운과 LaTeX 수식의 배치. 수식은 latex-rust가 만든 SVG를 외곽선으로 바꾸고, 한글은 빈자리를 두었다가 우리 글꼴로 채운다 |
 | `canvas.rs` | 바뀐 부분만 다시 그린다 |
 | `surface.rs` | 레이어 창에 픽셀을 올린다 |
 | `paint.rs` | 툴바와 패널을 그리는 도구 |
@@ -47,13 +48,14 @@ toolbar · hotkeys · tray → main의 App → 위의 모든 것
 | `export.rs` | 캡처, PNG와 GIF 저장 |
 | `region.rs` | 영역 캡처할 부분 고르기 |
 | `toast.rs` | 캡처 뒤의 썸네일 |
-| `clipboard.rs` | 캡처를 클립보드에 넣기 |
+| `clipboard.rs` | 캡처와 공유 주소를 클립보드에 넣기 |
+| `share.rs` | 화면 공유. 바뀐 부분만 JPEG로 보내는 HTTP 서버. 브라우저에서 보는 페이지는 `share.html` |
 | `pages.rs` | PDF 쪽마다 판서를 바꾸고 저장하기 |
 | `pdf.rs` | PDF 뷰어(Windows) |
 | `pdf_mac.rs` | PDF 뷰어(macOS) |
 | `config.rs` | 설정 파일 읽고 쓰기 |
-| `alert.rs` | 앱 모양의 알림 창과 확인 창(Windows). 부를 때는 `window.rs`의 `warn`과 `ask`를 쓴다 |
-| `dialogs.rs` | 색, 글꼴, 파일, 폴더를 고르는 창 |
+| `alert.rs` | 앱 모양의 알림 창과 확인 창. 부를 때는 `window.rs`의 `warn`과 `ask`를 쓴다 |
+| `dialogs.rs` | 파일과 폴더를 고르는 창 |
 | `diag.rs` | 진단 기록 |
 | `smoke.rs` | 동작 시험에서만 켜지는 갈고리 |
 | `sys.rs` | Windows와 macOS 가운데 하나를 고르는 곳 |
@@ -61,7 +63,7 @@ toolbar · hotkeys · tray → main의 App → 위의 모든 것
 | `mac/types.rs` | Win32와 같은 이름의 자료형과 상수 |
 | `mac/win.rs` | 창, 메시지, 입력 |
 | `mac/os.rs` | 단축키, 화면 읽기, 글꼴, 메뉴 막대 |
-| `mac/zoom.rs` | 확대할 화면 읽기(ScreenCaptureKit) |
+| `mac/zoom.rs` | 확대하거나 공유할 화면 읽기(ScreenCaptureKit) |
 | `bin/mkicon.rs` | 앱 아이콘 만들기 |
 
 ## 지켜야 할 것

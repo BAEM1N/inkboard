@@ -489,6 +489,32 @@ try:
                 send(E, 0x102, ord('x'))
                 u.PostMessageW(E, 0x100, 0x1B, 0)
                 check(wait(lambda: not find('InkboardTextBox'), 2), 'Esc로 닫힘')
+        def box(x, y):
+            send(O, 0x201, 1, lp(x, y))
+            send(O, 0x202, 0, lp(x, y))
+            b = wait(lambda: find('InkboardTextBox'), 2)
+            return u.FindWindowExW(b, None, 'EDIT', None) if b else None
+        def written(e):
+            t = C.create_unicode_buffer(256)
+            C.windll.user32.SendMessageW(W.HWND(e), 0x0D, 256, t)
+            return t.value
+        def close(e):
+            u.PostMessageW(e, 0x100, 0x1B, 0)
+            return wait(lambda: not find('InkboardTextBox'), 2)
+        source = '**근** $\\frac{1}{2}$ \\#'
+        E = box(300, 700)
+        for c in source:
+            send(E, 0x102, ord(c))
+        close(E)
+        E = box(306, 712)
+        check(bool(E) and written(E) == source, '쓴 글을 누르면 원문을 고침')
+        if E:
+            send(E, 0x102, ord('!'))
+            close(E)
+        E = box(306, 712)
+        check(bool(E) and written(E) == source + '!', '고친 글이 남음')
+        if E:
+            close(E)
         stage('설정 패널')
         tb('PenGroup')
         tb('More')
@@ -552,18 +578,21 @@ try:
         stroke(wave(600, 600))
         check(not notice() and not u.IsWindowVisible(F), '재생 중에 그으면 멈추고 설정이 닫힘')
         stage('대화 상자')
-        for n_, p in [('FontPick', 'Font'), ('OpenPdf', 'More'), ('PickFolder', 'More'), ('Shortcuts', 'More'), ('CustomPick', 'Color')]:
-            if p == 'Color':
-                tb('Color:7')
-            else:
-                tb('More')
-                if p == 'Font':
-                    fly('More', 'FontMenu')
+        for n_, p in [('OpenPdf', 'More'), ('PickFolder', 'More'), ('Shortcuts', 'More')]:
+            tb('More')
             fly(p, n_, post=True)
             if n_ == 'Shortcuts':
                 w = wait(lambda: find('InkboardShortcuts'), 8)
                 check(bool(w), '단축키 창 열림')
                 if w:
+                    # 둘째 줄을 고르고 F9를 누르면 바로 저장된다
+                    for vk in (0x28, 0x28, 0x78):
+                        send(w, 0x100, vk, 0)
+                    keys = os.path.join(CFG, 'shortcuts.txt')
+                    check(os.path.exists(keys) and '120' in open(keys).read(), '누른 단축키 저장')
+                    send(w, 0x100, 0x28, 0)
+                    send(w, 0x100, 0x08, 0)
+                    check(bool(find('InkboardShortcuts')), '해제해도 창은 그대로')
                     u.PostMessageW(w, 0x10, 0, 0)
                     check(wait(lambda: not find('InkboardShortcuts'), 3), '단축키 창 닫힘')
             else:
@@ -574,8 +603,53 @@ try:
                     dismiss(d)
                     check(wait(lambda: not dialog(), 4), f'{n_} 창 닫힘')
             send(T, 0)
-            if u.IsWindowVisible(F) and p == 'Color':
-                tb('Color:7')
+        stage('글꼴 목록')
+        tb('More')
+        fly('More', 'FontMenu')
+        fly('Font', 'FontPick')
+        fly('Fonts', 'FontPage:1')
+        send(F, 0x20A, (-120 & 0xFFFF) << 16, 0)
+        s = (rect(T)[2] - rect(T)[0]) / 64
+        x, y = L['Fonts', 'Back']
+        for m in (0x201, 0x202):
+            send(F, m, 0, lp(x * s, (y + 43) * s))
+        check(os.path.exists(os.path.join(CFG, 'font.txt')), '고른 글꼴 저장')
+        fly('Fonts', 'Back')
+        fly('Font', 'Back')
+        stage('화면 공유')
+        fly('More', 'ShareMenu')
+        fly('Share', 'ShareOn')
+        port = u.GetPropW(O, 'InkSmoke.Port')
+        check(bool(port), f'공유 시작 {port}')
+        if port:
+            import urllib.request as web
+
+            at = f'http://127.0.0.1:{port}/'
+            page = web.urlopen(at, timeout=5).read().decode()
+            check('<canvas>' in page, '보는 페이지')
+            r = web.urlopen(at + 'frame?after=0&id=smoke', timeout=10)
+            check(r.headers['X-Frame'].split(',')[1:] == ['2560', '1440'] and r.read(10)[8:] == b'\xff\xd8', '화면 그림')
+            fly('Shared', 'ShareCopy')
+            fly('Shared', 'ShareOn')
+
+            def closed():
+                try:
+                    web.urlopen(at, timeout=1)
+                except OSError:
+                    return True
+
+            check(bool(wait(closed, 4)), '끄면 더 볼 수 없음')
+        send(T, 0)
+        stage('알림 영역 메뉴')
+        send(T, 0x8005, 1, 0x205)
+        w = find('InkboardMenu')
+        check(bool(w and u.IsWindowVisible(w)), '메뉴 열림')
+        if w:
+            send(w, 0x100, 0x28, 0)
+            send(w, 0x100, 0x0D, 0)
+            check(not find('InkboardMenu') and not u.IsWindowVisible(T), '툴바 숨기기')
+            send(T, 0x8005, 1, 0x202)
+            check(bool(u.IsWindowVisible(T)), '아이콘을 누르면 툴바가 나옴')
     if PART == 'B':
         stage('발표 효과')
         for i, n_ in [(17, '스포트라이트'), (18, '돋보기'), (19, '전체 확대')]:
@@ -649,22 +723,16 @@ try:
             check(win not in order(), name + ' 끔')
         key(17)
         time.sleep(0.2)
-        tb('Color:7')
-        if not u.IsWindowVisible(find('InkboardFlyout')):
-            tb('Color:7')
-        fly('Color', 'CustomPick', post=True)
-        d = wait(dialog, 15)
-        check(bool(d), '색 고르기 창')
-        stacked('스포트라이트와 색 고르기 창', 'InkboardShade', '#32770')
-        if d:
-            time.sleep(0.2)
-            dismiss(d)
-            wait(lambda: not dialog(), 4)
-        send(T, 0)
-        stacked('색 고르기 창을 닫은 뒤', 'InkboardShade', 'InkboardToolbar')
+        # 색상 칸을 오른쪽 버튼으로 누르면 그 칸의 색을 고친다
+        s = (rect(T)[2] - rect(T)[0]) / 64
+        x, y = L['tb', 'Color:2']
+        send(T, 0x204, 2, lp(x * s, y * s))
+        check(bool(u.IsWindowVisible(find('InkboardFlyout'))), '색 패널')
+        stacked('스포트라이트와 색 패널', 'InkboardShade', 'InkboardFlyout')
+        fly('Color', 'Preset:0')
+        tb('Color:2')
+        stacked('색 패널을 닫은 뒤', 'InkboardShade', 'InkboardToolbar')
         key(22)
-        if u.IsWindowVisible(find('InkboardFlyout')):
-            tb('Color:7')
         key(26)
         TM = find('InkboardTime')
         stacked('시계', 'InkboardTime', 'InkboardToolbar')

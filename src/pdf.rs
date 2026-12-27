@@ -6,11 +6,11 @@
 //!       Ctrl+O = 열기, 파일을 창에 끌어다 놓아도 열림
 use crate::*;
 use std::sync::{mpsc, Arc, Mutex};
-use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::{Graphics::Dwm::*, UI::Shell::*};
 
 const WM_RENDERED: u32 = WM_APP + 1;
 const WM_LOADED: u32 = WM_APP + 2;
-const BG: u32 = 0x00201d1c; // 0x00BBGGRR
+const BG: u32 = 0x00231e1c; // 0x00BBGGRR
 const CACHE_MAX: usize = 3; // 현재·다음·이전 페이지만 (메모리 절약)
 /// 이만큼 그릴 때마다 문서를 다시 연다. PDF 엔진이 페이지마다 내부 캐시를 계속 쌓기 때문이다
 const REOPEN: u32 = 12;
@@ -78,8 +78,6 @@ struct Ui {
     saved_place: WINDOWPLACEMENT,
     digits: String,
     wheel: i32,
-    font: HFONT,
-    font_big: HFONT,
 }
 
 impl Ui {
@@ -347,16 +345,32 @@ unsafe fn toggle_full() {
     }
 }
 
-/// 쪽 대신 보여 주는 안내. 여러 줄일 수 있어 높이를 재서 가운데에 둔다
-unsafe fn draw_message(dc: HDC, font: HFONT, s: &str, area: RECT, color: u32) {
-    let old = SelectObject(dc, font);
-    SetTextColor(dc, color);
-    SetBkMode(dc, TRANSPARENT as i32);
-    let (text, mut r) = (wide(s), area);
-    let h = DrawTextW(dc, text.as_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
-    r = RECT { top: area.top + (area.bottom - area.top - h).max(0) / 2, ..area };
-    DrawTextW(dc, text.as_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK);
-    SelectObject(dc, old);
+/// 쪽 대신 보여 주는 안내. 여러 줄일 수 있고 가운데에 둔다
+fn message(text: &str, max: f32, s: f32) -> Option<Pixmap> {
+    let px = 16.0 * s;
+    let lines = alert::wrap(text, max.max(120.0 * s), |t| text::ui_width(t, px));
+    let w = lines.iter().map(|l| text::ui_width(l, px)).fold(1.0, f32::max);
+    let mut pix = Pixmap::new(w.ceil() as u32 + 2, (lines.len() as f32 * 26.0 * s).ceil() as u32)?;
+    for (i, line) in lines.iter().enumerate() {
+        text::draw_ui(&mut pix.as_mut(), line, w / 2.0 + 1.0, (13.0 + 26.0 * i as f32) * s, px, 0.5, settings::MUTED);
+    }
+    Some(pix)
+}
+
+/// 옮겨 갈 쪽 번호
+fn badge(digits: &str, count: u32, s: f32) -> Option<Pixmap> {
+    let (label, px) = (format!("{digits} / {count}"), 16.0 * s);
+    let w = text::ui_width(&label, px) + (36.0 + 2.0 * M) * s;
+    let mut pix = panel(w.ceil() as u32, ((40.0 + 2.0 * M) * s).ceil() as u32, s)?;
+    text::draw_ui(&mut pix.as_mut(), &label, w / 2.0, (M + 20.0) * s, px, 0.5, settings::FG);
+    Some(pix)
+}
+
+/// 그림의 아래쪽 가운데를 (`x`, `y`)에 둔다
+unsafe fn put(dc: HDC, pix: Option<Pixmap>, x: i32, y: i32) {
+    let Some(p) = pix.and_then(|p| Surface::of(&p)) else { return };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    GdiAlphaBlend(dc, x - p.w / 2, y - p.h, p.w, p.h, p.dc(), 0, 0, p.w, p.h, blend);
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -373,9 +387,15 @@ unsafe fn paint(hwnd: HWND) {
     DeleteObject(brush);
 
     let mut shown = None;
+    let s = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+    let tell = |text: &str| {
+        let pix = message(text, (cw as f32 - 80.0 * s).min(640.0 * s), s);
+        let h = pix.as_ref().map_or(0, |p| p.height() as i32);
+        put(mdc, pix, cw / 2, (ch + h) / 2);
+    };
     let err = u.sh.lock().unwrap().current(u.gen).and_then(|s| s.error.clone());
     if let Some(e) = err {
-        draw_message(mdc, u.font_big, &e, full, 0x00c8c8c8);
+        tell(&e);
     } else if let Some((page, p)) = &u.shown {
         // 창 크기가 바뀌어 새 렌더를 기다리는 동안엔 기존 그림을 늘려서 보여준다
         let s = (cw as f32 / p.w as f32).min(ch as f32 / p.h as f32);
@@ -396,26 +416,14 @@ unsafe fn paint(hwnd: HWND) {
             StretchDIBits(mdc, x, y, dw, dh, 0, 0, p.w, p.h, p.bgra.as_ptr() as _, &bi, DIB_RGB_COLORS, SRCCOPY);
         }
     } else if u.path.is_empty() {
-        draw_message(mdc, u.font_big, "PDF 파일을 끌어다 놓거나 Ctrl+O로 여세요", full, 0x00a0a0a0);
+        tell("PDF 파일을 끌어다 놓거나 Ctrl+O로 여세요");
     } else if u.failed {
-        draw_message(mdc, u.font_big, &format!("{}쪽을 표시할 수 없습니다.", u.cur + 1), full, 0x00c8c8c8);
+        tell(&format!("{}쪽을 표시할 수 없습니다.", u.cur + 1));
     }
 
     // 페이지 번호는 숫자를 입력해 이동할 때만 표시
     if u.count > 0 && !u.digits.is_empty() {
-        let (bw, bh) = (200, 44);
-        let mut r = RECT { left: (cw - bw) / 2, top: ch - bh - 28, right: (cw + bw) / 2, bottom: ch - 28 };
-        let br = CreateSolidBrush(0x00303030);
-        let rgn = CreateRoundRectRgn(r.left, r.top, r.right, r.bottom, 18, 18);
-        FillRgn(mdc, rgn, br);
-        DeleteObject(rgn);
-        DeleteObject(br);
-        let old = SelectObject(mdc, u.font);
-        SetTextColor(mdc, 0x00ffffff);
-        SetBkMode(mdc, TRANSPARENT as i32);
-        let t = wide(&format!("{} ↵  / {}", u.digits, u.count));
-        DrawTextW(mdc, t.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(mdc, old);
+        put(mdc, badge(&u.digits, u.count, s), cw / 2, ch - (18.0 * s) as i32);
     }
 
     BitBlt(hdc, 0, 0, cw, ch, mdc, 0, 0, SRCCOPY);
@@ -531,11 +539,11 @@ pub fn run(file: Option<String>, at: Option<(i32, i32)>) {
             WS_EX_ACCEPTFILES, cls.as_ptr(), wide("Inkboard").as_ptr(), WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800, null_mut(), null_mut(), hinst, null(),
         );
-        // 글자 크기는 창이 놓인 모니터의 배율을 따르므로 먼저 옮긴다
         if let Some((x, y)) = at { SetWindowPos(hwnd, null_mut(), x - 640, y - 400, 1280, 800, SWP_NOZORDER | SWP_NOACTIVATE); }
-        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
-        let face = wide("Segoe UI");
-        let mk = |pt: i32, weight: i32| CreateFontW(-(pt * dpi / 72), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        // 제목줄도 바탕과 같은 색으로. 색을 정할 수 없는 Windows 10에서는 어두운 제목줄이 된다
+        for (what, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, 1), (DWMWA_CAPTION_COLOR, BG)] {
+            DwmSetWindowAttribute(hwnd, what as u32, &raw const value as _, 4);
+        }
         let (tx, rx) = mpsc::channel();
         let sh = Arc::new(Mutex::new(Shared::default()));
         let (sh2, h) = (sh.clone(), hwnd as isize);
@@ -543,7 +551,6 @@ pub fn run(file: Option<String>, at: Option<(i32, i32)>) {
         UI = Box::into_raw(Box::new(Ui {
             hwnd, tx, sh, gen: 0, path: String::new(), doc_id: 0, cur: 0, count: 0, shown: None, failed: false, full: false,
             saved_place: std::mem::zeroed(), digits: String::new(), wheel: 0,
-            font: mk(14, 600), font_big: mk(13, 400),
         }));
         DragAcceptFiles(hwnd, 1);
         ShowWindow(hwnd, SW_SHOWMAXIMIZED);
@@ -568,7 +575,7 @@ mod tests {
         Ui {
             hwnd: null_mut(), tx: mpsc::channel().0, sh: Arc::default(), gen: 0, path: String::new(), doc_id: 0,
             cur: 0, count: 0, shown: None, failed: false, full: false, saved_place: unsafe { std::mem::zeroed() },
-            digits: String::new(), wheel: 0, font: null_mut(), font_big: null_mut(),
+            digits: String::new(), wheel: 0,
         }
     }
 

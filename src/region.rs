@@ -56,11 +56,11 @@ impl Selection {
         let mut pm = self.view.canvas();
         if let (Some(p), Some((x, y))) = (pick, tag) {
             outline(&mut pm, Some(PathBuilder::from_rect(p.to_rect())), bgra([157, 184, 255], 255), 2.);
-            fill(&mut pm, rrect(x - 65., y - 16., 130., 32., 6.), bgra([23, 28, 38], 240));
-            text::draw_str_center(&mut pm, &format!("{} × {}", p.width(), p.height()), x, y, 15., [255; 3]);
+            fill(&mut pm, rrect(x - 65., y - 16., 130., 32., 6.), col(28, 30, 35, 245));
+            text::draw_ui(&mut pm, &format!("{} × {}", p.width(), p.height()), x, y, 15., 0.5, [255; 3]);
         } else {
-            fill(&mut pm, rrect(w / 2. - 190., 24., 380., 48., 8.), bgra([23, 28, 38], 240));
-            text::draw_str_center(&mut pm, "드래그해서 영역 선택   ·   Esc 취소", w / 2., 48., 17., [255; 3]);
+            fill(&mut pm, rrect(w / 2. - 190., 24., 380., 48., 8.), col(28, 30, 35, 245));
+            text::draw_ui(&mut pm, "드래그해서 영역 선택   ·   Esc 취소", w / 2., 48., 17., 0.5, [255; 3]);
         }
         self.view.show(self.hwnd, None, 255, Some(r));
     }

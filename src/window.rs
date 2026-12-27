@@ -46,7 +46,7 @@ pub unsafe fn keep_top(a: &App) {
         }
     }
     #[cfg(target_os = "macos")]
-    for win in [a.overlay].into_iter().chain(low).chain([a.text_win, a.toolbar, a.flyout, a.toast]) { raise(win); }
+    for win in [a.overlay].into_iter().chain(low).chain([a.text_win, a.toolbar, a.flyout, a.toast, a.keys.editor]) { raise(win); }
 }
 
 /// 마지막으로 앞에 있던 다른 프로그램의 창
@@ -116,7 +116,7 @@ fn message(owner: HWND, text: &str, buttons: &[&str], danger: bool) -> usize {
         #[cfg(windows)]
         let pressed = alert::show(owner, text, buttons, danger);
         #[cfg(target_os = "macos")]
-        let pressed = { let _ = (owner, danger); alert("Inkboard", text, true, buttons) as usize };
+        let pressed = with_modal(|| alert::show(owner, text, buttons, danger));
         give_back_keys();
         pressed
     }

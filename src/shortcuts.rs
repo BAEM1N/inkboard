@@ -1,18 +1,14 @@
-//! 단축키 설정. 동작마다 하나씩, Windows 단축키 입력칸이 쓰는 형식(키 + 수정 키 비트)으로 저장한다.
+//! 단축키 설정과 저장. 키는 "가상 키 + 수정 키 비트"로 적는다. 창은 Windows와 macOS가 같이 쓴다.
+use crate::settings::{BLUE, DIM, FG, MUTED, ORANGE};
 use crate::*;
-#[cfg(windows)]
-use windows_sys::Win32::UI::Controls::{
-    InitCommonControlsEx, HKM_GETHOTKEY, HKM_SETHOTKEY, HOTKEY_CLASSW, ICC_HOTKEY_CLASS,
-    INITCOMMONCONTROLSEX,
-};
 
 const FILE: &str = "shortcuts.txt";
 type Bindings = [u16; HOTKEYS.len()];
 pub struct Keys {
     values: Bindings,
     pub failed: [bool; HOTKEYS.len()],
-    editor: HWND,
-    font: HFONT,
+    pub editor: HWND,
+    form: Form,
 }
 fn defaults() -> Bindings {
     HOTKEYS.map(|(_, vk, _)| vk | 0x700)
@@ -45,7 +41,7 @@ impl Keys {
             values: decode(&config::read(FILE).unwrap_or_default()),
             failed: [false; HOTKEYS.len()],
             editor: null_mut(),
-            font: null_mut(),
+            form: Form::default(),
         }
     }
 }
@@ -94,499 +90,281 @@ pub unsafe fn register(a: &mut App) {
         );
     }
 }
-#[cfg(windows)]
-unsafe fn selected(h: HWND) -> usize {
-    SendDlgItemMessageW(h, 1, LB_GETCURSEL, 0, 0).max(0) as usize
-}
-#[cfg(windows)]
-unsafe fn show_key(h: HWND, k: u16) {
-    SendDlgItemMessageW(h, 2, HKM_SETHOTKEY, k as usize, 0);
-}
-#[cfg(windows)]
-unsafe fn apply(h: HWND) {
-    let i = selected(h);
-    let k = SendDlgItemMessageW(h, 2, HKM_GETHOTKEY, 0, 0) as u16;
-    if !valid(k) {
-        warn(h,"Ctrl, Alt, Shift 중 하나 이상을 함께 누르거나 기능 키를 고르세요. F12는 Windows 예약 키입니다.");
-        return;
-    }
-    let mut values = app().keys.values;
-    if let Some(j) = values
-        .iter()
-        .enumerate()
-        .position(|(j, &v)| j != i && k != 0 && v & 0x7ff == k & 0x7ff)
-    {
-        warn(h, &format!("‘{}’에 이미 지정된 단축키입니다.", name(j)));
-        return;
-    }
-    if !bind(app().toolbar, i, k) {
-        warn(
-            h,
-            "다른 프로그램이 사용 중이거나 Windows에서 등록할 수 없는 단축키입니다.",
-        );
-        return;
-    }
-    if k != 0 {
-        UnregisterHotKey(app().toolbar, HOTKEYS[i].0);
-    }
-    values[i] = k;
-    if !config::save(FILE, encode(&values)) {
-        warn(h, "단축키 설정 파일을 저장하지 못했습니다.");
-        return;
-    }
-    app().keys.values = values;
-    DestroyWindow(h);
-}
-#[cfg(windows)]
-unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_COMMAND => {
-            match (w & 65535, w >> 16) {
-                (1, 1) => {
-                    show_key(h, app().keys.values[selected(h)]);
-                    SetFocus(GetDlgItem(h, 2));
-                }
-                (3, 0) => show_key(h, defaults()[selected(h)]),
-                (4, 0) => show_key(h, 0),
-                (5, 0) => apply(h),
-                (6, 0) => {
-                    DestroyWindow(h);
-                }
-                _ => {}
-            }
-            0
-        }
-        WM_DESTROY => {
-            let a = app();
-            a.keys.editor = null_mut();
-            DeleteObject(a.keys.font);
-            a.keys.font = null_mut();
-            give_back_keys();
-            register(a);
-            0
-        }
-        _ => DefWindowProcW(h, msg, w, l),
-    }
-}
-
-/// 키 조합을 macOS 표기로 (⌃⌥⇧⌘ + 키)
-#[cfg(target_os = "macos")]
-pub fn key_text(k: u16) -> String {
-    if k == 0 { return "없음".into(); }
-    let f = k >> 8;
+/// 조합을 이루는 키의 이름
+fn caps(k: u16) -> Vec<String> {
     let vk = k & 255;
+    let pad = |s: &str| if cfg!(target_os = "macos") { format!("숫자판 {s}") } else { format!("Num {s}") };
     let key = match vk {
         0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
         0x70..=0x87 => format!("F{}", vk - 0x6F),
-        0x60..=0x69 => format!("숫자판 {}", vk - 0x60),
+        0x60..=0x69 => pad(&(vk - 0x60).to_string()),
+        0x6A => pad("*"), 0x6B => pad("+"), 0x6D => pad("-"), 0x6E => pad("."), 0x6F => pad("/"),
         0xBA => ";".into(), 0xBB => "=".into(), 0xBC => ",".into(), 0xBD => "-".into(), 0xBE => ".".into(), 0xBF => "/".into(),
         0xC0 => "`".into(), 0xDB => "[".into(), 0xDC => "\\".into(), 0xDD => "]".into(), 0xDE => "'".into(),
-        0x6B => "숫자판 +".into(), 0x6D => "숫자판 -".into(), 0x6A => "숫자판 *".into(), 0x6F => "숫자판 /".into(),
         0x25 => "←".into(), 0x26 => "↑".into(), 0x27 => "→".into(), 0x28 => "↓".into(),
-        0x20 => "Space".into(), 0x0D => "Return".into(), 0x09 => "Tab".into(), 0x2E => "⌦".into(),
-        0x24 => "Home".into(), 0x23 => "End".into(), 0x21 => "PgUp".into(), 0x22 => "PgDn".into(),
+        0x20 => "Space".into(), 0x0D => if cfg!(target_os = "macos") { "Return" } else { "Enter" }.into(), 0x09 => "Tab".into(), 0x08 => "Back".into(),
+        0x1B => "Esc".into(), 0x2D => "Ins".into(), 0x2E => "Del".into(), 0x24 => "Home".into(), 0x23 => "End".into(), 0x21 => "PgUp".into(), 0x22 => "PgDn".into(),
+        0x13 => "Pause".into(), 0x91 => "ScrLk".into(),
         _ => format!("키 {vk}"),
     };
-    let m = |bit: u16, s: &'static str| if f & bit != 0 { s } else { "" };
-    format!("{}{}{}{} {key}", m(2, "⌃"), m(4, "⌥"), m(1, "⇧"), m(8, "⌘"))
+    let mods: [(u16, &str); 4] = if cfg!(target_os = "macos") { [(0x200, "⌃"), (0x400, "⌥"), (0x100, "⇧"), (0x800, "⌘")] } else { [(0x200, "Ctrl"), (0x400, "Alt"), (0x100, "Shift"), (0, "")] };
+    mods.iter().filter(|m| k & m.0 != 0).map(|m| m.1.to_string()).chain([key]).collect()
 }
 
-/// macOS 단축키 설정 창: 왼쪽 동작 목록, 오른쪽 키 입력 칸과 버튼 (Windows판과 같은 배치)
-#[cfg(target_os = "macos")]
-mod editor {
-    use super::*;
-    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
-    use objc2::{class, msg_send, sel};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
+// ───────────── 설정 창 ─────────────
 
-    struct Ed { win: *mut AnyObject, table: *mut AnyObject, field: *mut AnyObject, text: *mut AnyObject, row: usize, pending: u16 }
-    static mut ED: Option<Ed> = None;
-    fn ed() -> Option<&'static mut Ed> { unsafe { (*std::ptr::addr_of_mut!(ED)).as_mut() } }
-    const W: f64 = 480.0;
-    const H: f64 = 378.0;
-    const LEVEL: isize = 1003; // 툴바(1002)보다 위
-    fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect { NSRect::new(NSPoint::new(x, H - y - h), NSSize::new(w, h)) }
+const PAD: f32 = 22.0;
+const COL: f32 = 316.0; // 한 단의 폭
+const ROW: f32 = 30.0;
+const LINES: usize = HOTKEYS.len().div_ceil(2);
+const LIST: f32 = M + 78.0; // 목록의 위쪽
+const FOOT: f32 = LIST + ROW * LINES as f32 + 16.0; // 버튼의 위쪽
+const BUTTON: f32 = 34.0;
+const WIDTH: f32 = 2.0 * (M + PAD + COL) + 16.0;
+const HEIGHT: f32 = FOOT + BUTTON + 18.0 + M;
 
-    unsafe fn warn(msg: &str) {
-        let w = ed().map(|e| e.win);
-        if let Some(w) = w { let _: () = msg_send![w, setLevel: 0isize]; }
-        alert("Inkboard 단축키", msg, true, &["확인"]);
-        if let Some(w) = w { let _: () = msg_send![w, setLevel: LEVEL]; }
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hit { Row(usize), Clear, Default, Done }
+const BUTTONS: [(Hit, &str, f32); 3] = [(Hit::Clear, "해제", 76.0), (Hit::Default, "기본값", 84.0), (Hit::Done, "완료", 84.0)];
+
+/// 창의 상태. 줄을 누르면 고른 것이 되고, 이어서 누른 키가 바로 저장된다
+#[derive(Default)]
+struct Form { s: f32, picked: Option<usize>, hover: Option<Hit>, press: Option<Hit>, error: Option<String> }
+
+/// 왼쪽, 위, 폭, 높이
+type Area = (f32, f32, f32, f32);
+
+fn row_area(i: usize) -> Area { (M + PAD + (i / LINES) as f32 * (COL + 16.0), LIST + (i % LINES) as f32 * ROW, COL, ROW) }
+
+fn button_area(n: usize) -> Area {
+    let right: f32 = BUTTONS[n + 1..].iter().map(|b| b.2 + 8.0).sum();
+    (WIDTH - M - PAD - right - BUTTONS[n].2, FOOT, BUTTONS[n].2, BUTTON)
+}
+
+/// 누른 키로 할 일
+#[derive(PartialEq, Debug)]
+enum Typed { Set(u16), Move(isize), Cancel, Nothing }
+
+fn typed(vk: u16, mods: u16, picked: bool) -> Typed {
+    match (vk, mods) {
+        // 수정 키와 한/영, Caps Lock 등은 조합의 끝이 될 수 없다
+        (0 | 0x10..=0x12 | 0x14..=0x1A | 0x5B..=0x5D | 0x90 | 0xA0..=0xA5, _) => Typed::Nothing,
+        (VK_ESCAPE, 0) => Typed::Cancel,
+        (VK_RETURN, 0) if !picked => Typed::Cancel,
+        (VK_UP, 0) | (VK_TAB, 0x100) => Typed::Move(-1),
+        (VK_DOWN, 0) | (VK_TAB, 0) => Typed::Move(1),
+        (VK_LEFT, 0) => Typed::Move(-(LINES as isize)),
+        (VK_RIGHT, 0) => Typed::Move(LINES as isize),
+        (VK_BACK | 0x2E, 0) => Typed::Set(0),
+        _ => Typed::Set(vk | mods),
     }
-    unsafe fn row_text(i: usize) -> String {
-        let k = &app().keys;
-        let suffix = if k.failed[i] { "  (충돌)" } else if k.values[i] == 0 { "  (해제)" } else { "" };
-        format!("{}{}", name(i), suffix)
+}
+
+impl Keys {
+    fn find(&self, x: f32, y: f32) -> Option<Hit> {
+        let (x, y) = (x / self.form.s, y / self.form.s);
+        let inside = |a: Area| x >= a.0 && x < a.0 + a.2 && y >= a.1 && y < a.1 + a.3;
+        (0..HOTKEYS.len()).find(|&i| inside(row_area(i))).map(Hit::Row)
+            .or_else(|| (0..BUTTONS.len()).find(|&n| inside(button_area(n))).map(|n| BUTTONS[n].0))
+            .filter(|h| self.form.picked.is_some() || !matches!(h, Hit::Clear | Hit::Default))
     }
-    unsafe fn show(k: u16) {
-        let Some(e) = ed() else { return };
-        e.pending = k;
-        let _: () = msg_send![e.text, setStringValue: ns_str(&key_text(k))];
+
+    fn pick(&mut self, i: Option<usize>) { (self.form.picked, self.form.error) = (i, None); }
+
+    fn step(&mut self, by: isize) {
+        let n = HOTKEYS.len() as isize;
+        let next = match self.form.picked { Some(i) => i as isize + by, None => 0 };
+        if (0..n).contains(&next) { self.pick(Some(next as usize)); }
     }
-    unsafe fn apply() {
-        let Some(e) = ed() else { return };
-        let (i, k) = (e.row, e.pending);
+
+    /// 고른 동작에 키를 주고 저장한다. 0이면 해제한다. 안 되면 까닭을 창에 적고 고른 채로 둔다.
+    fn set(&mut self, toolbar: HWND, k: u16) {
+        let Some(i) = self.form.picked else { return };
+        self.form.error = match self.try_set(toolbar, i, k) {
+            Ok(()) => { self.form.picked = None; None }
+            Err(why) => Some(why),
+        };
+    }
+
+    fn try_set(&mut self, toolbar: HWND, i: usize, k: u16) -> Result<(), String> {
         if !valid(k) {
-            warn("⌃ Control, ⌥ Option, ⇧ Shift, ⌘ Command 중 하나 이상을 함께 누르거나 기능 키를 고르세요.");
-            return;
+            return Err(if cfg!(target_os = "macos") { "⌃ ⌥ ⇧ ⌘ 중 하나 이상과 함께 누르세요. 기능 키는 혼자도 됩니다." }
+                else if k & 255 == 0x7b { "F12는 Windows가 쓰는 키입니다." }
+                else { "Ctrl, Alt, Shift 중 하나 이상과 함께 누르세요. 기능 키는 혼자도 됩니다." }.into());
         }
-        let mut values = app().keys.values;
-        if let Some(j) = values.iter().enumerate().position(|(j, &v)| j != i && k != 0 && v & 0xfff == k & 0xfff) {
-            warn(&format!("‘{}’에 이미 지정된 단축키입니다.", name(j)));
-            return;
+        let same = |v: u16| (v ^ k) & (MODS | 255) == 0;
+        if let Some(j) = self.values.iter().enumerate().position(|(j, &v)| j != i && k != 0 && same(v)) {
+            return Err(format!("‘{}’에서 이미 쓰는 키입니다.", name(j)));
         }
-        if !bind(app().toolbar, i, k) {
-            warn("다른 앱이 사용 중이거나 macOS에서 등록할 수 없는 단축키입니다.");
-            return;
+        // 등록되는지만 본다. 단축키는 창을 닫을 때 모두 다시 건다
+        if !cfg!(test) && k != 0 {
+            if unsafe { !bind(toolbar, i, k) } { return Err("다른 프로그램이 쓰고 있어 지정할 수 없는 키입니다.".into()); }
+            unsafe { UnregisterHotKey(toolbar, HOTKEYS[i].0); }
         }
-        if k != 0 { UnregisterHotKey(app().toolbar, HOTKEYS[i].0); }
+        let mut values = self.values;
         values[i] = k;
-        if !config::save(FILE, encode(&values)) {
-            warn("단축키 설정 파일을 저장하지 못했습니다.");
-            return;
+        if !config::save(FILE, encode(&values)) { return Err("단축키를 저장하지 못했습니다. 저장 공간을 확인하세요.".into()); }
+        (self.values, self.failed[i]) = (values, false);
+        Ok(())
+    }
+
+    fn draw(&self) -> Option<Pixmap> {
+        let (f, s) = (&self.form, self.form.s);
+        let mut pix = paint::panel((WIDTH * s).ceil() as u32, (HEIGHT * s).ceil() as u32, s)?;
+        let mut pm = pix.as_mut();
+        let pm = &mut pm;
+        let left = (M + PAD) * s;
+        text::draw_ui(pm, "단축키", left, (M + 31.0) * s, 15.5 * s, 0.0, FG);
+        text::draw_ui(pm, "바꿀 항목을 누르고 새 키를 누르면 바로 저장됩니다. 이 창이 열려 있는 동안 단축키는 쉽니다.", left, (M + 54.0) * s, 12.5 * s, 0.0, MUTED);
+        for i in 0..HOTKEYS.len() {
+            let (x, y, w, h) = row_area(i);
+            let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+            let (cy, mut right, picked) = (y + h / 2.0, x + w - 10.0 * s, f.picked == Some(i));
+            if picked || f.hover == Some(Hit::Row(i)) {
+                fill(pm, rrect(x, y + s, w, h - 2.0 * s, 7.0 * s), if picked { col(79, 124, 255, 70) } else { col(255, 255, 255, 18) });
+            }
+            text::draw_ui(pm, name(i), x + 10.0 * s, cy, 13.0 * s, 0.0, FG);
+            if picked { text::draw_ui(pm, "키를 누르세요", right, cy, 12.5 * s, 1.0, BLUE); continue; }
+            if self.values[i] == 0 { text::draw_ui(pm, "없음", right, cy, 12.5 * s, 1.0, DIM); continue; }
+            let color = if self.failed[i] { ORANGE } else { FG };
+            for cap in caps(self.values[i]).iter().rev() {
+                let w = (text::ui_width(cap, 11.5 * s) + 11.0 * s).max(20.0 * s);
+                right -= w;
+                fill(pm, rrect(right, cy - 10.0 * s, w, 20.0 * s, 5.0 * s), col(color[0], color[1], color[2], 32));
+                text::draw_ui(pm, cap, right + w / 2.0, cy, 11.5 * s, 0.5, color);
+                right -= 4.0 * s;
+            }
+            if self.failed[i] { text::draw_ui(pm, "충돌", right - 4.0 * s, cy, 12.0 * s, 1.0, ORANGE); }
         }
-        app().keys.values = values;
-        let _: () = msg_send![e.win, close];
-    }
-
-    // ── 컨트롤러 (목록 데이터·선택·버튼·창 닫힘) ──
-    unsafe extern "C-unwind" fn rows(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> isize { HOTKEYS.len() as isize }
-    unsafe extern "C-unwind" fn value(_: *mut AnyObject, _: Sel, _: *mut AnyObject, _: *mut AnyObject, row: isize) -> *mut AnyObject {
-        ns_str(&row_text(row.max(0) as usize))
-    }
-    unsafe extern "C-unwind" fn selected(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
-        let Some(e) = ed() else { return };
-        let r: isize = msg_send![e.table, selectedRow];
-        if r < 0 { return; }
-        e.row = r as usize;
-        show(app().keys.values[e.row]);
-        let _: Bool = msg_send![e.win, makeFirstResponder: e.field];
-    }
-    unsafe extern "C-unwind" fn on_default(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
-        if let Some(e) = ed() { show(defaults()[e.row]); }
-    }
-    unsafe extern "C-unwind" fn on_clear(_: *mut AnyObject, _: Sel, _: *mut AnyObject) { show(0); }
-    unsafe extern "C-unwind" fn on_save(_: *mut AnyObject, _: Sel, _: *mut AnyObject) { apply(); }
-    unsafe extern "C-unwind" fn on_cancel(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
-        if let Some(e) = ed() { let _: () = msg_send![e.win, close]; }
-    }
-    unsafe extern "C-unwind" fn on_close(_: *mut AnyObject, _: Sel, _: *mut AnyObject) {
-        let Some(e) = (*std::ptr::addr_of_mut!(ED)).take() else { return };
-        let _: () = msg_send![e.win, setDelegate: std::ptr::null_mut::<AnyObject>()];
-        register(app());
-        // 키보드를 원래 앱으로 돌려준다
-        let _: () = msg_send![ns_app(), deactivate];
-    }
-    unsafe fn controller() -> *mut AnyObject {
-        static mut C: *mut AnyObject = std::ptr::null_mut();
-        if !C.is_null() { return C; }
-        let mut b = ClassBuilder::new(c"InkboardKeyEditor", class!(NSObject)).expect("InkboardKeyEditor");
-        type A = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
-        b.add_method(sel!(numberOfRowsInTableView:), rows as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> isize);
-        b.add_method(sel!(tableView:objectValueForTableColumn:row:),
-            value as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, isize) -> *mut AnyObject);
-        for (s, f) in [
-            (sel!(tableViewSelectionDidChange:), selected as A), (sel!(kbDefault:), on_default as A), (sel!(kbClear:), on_clear as A),
-            (sel!(kbSave:), on_save as A), (sel!(kbCancel:), on_cancel as A), (sel!(windowWillClose:), on_close as A),
-        ] { b.add_method(s, f); }
-        let c: &AnyClass = b.register();
-        C = msg_send![c, new];
-        C
-    }
-
-    // ── 키 입력 칸: 누른 조합을 그대로 기록 ──
-    unsafe fn record(ev: *mut AnyObject) {
-        let code: u16 = msg_send![ev, keyCode];
-        let flags: usize = msg_send![ev, modifierFlags];
-        let vk = vk_from_mac(code);
-        if vk == 0 { return; }
-        let mut f = 0u16;
-        if flags & (1 << 17) != 0 { f |= 1; }
-        if flags & (1 << 18) != 0 { f |= 2; }
-        if flags & (1 << 19) != 0 { f |= 4; }
-        if flags & (1 << 20) != 0 { f |= 8; }
-        // 수정 키 없이 지우기 키 → 해제
-        if f == 0 && (vk == VK_BACK || vk == 0x2E) { show(0); return; }
-        if f == 0 && vk == VK_ESCAPE { on_cancel(std::ptr::null_mut(), sel!(kbCancel:), std::ptr::null_mut()); return; }
-        if f == 0 && vk == VK_RETURN { apply(); return; }
-        show(vk | f << 8);
-    }
-    unsafe extern "C-unwind" fn f_key(_: *mut AnyObject, _: Sel, ev: *mut AnyObject) { record(ev); }
-    unsafe extern "C-unwind" fn f_equiv(this: *mut AnyObject, _: Sel, ev: *mut AnyObject) -> Bool {
-        let Some(e) = ed() else { return Bool::NO };
-        let first: *mut AnyObject = msg_send![e.win, firstResponder];
-        if first != this { return Bool::NO; }
-        record(ev);
-        Bool::YES
-    }
-    unsafe extern "C-unwind" fn f_yes(_: *mut AnyObject, _: Sel) -> Bool { Bool::YES }
-    unsafe extern "C-unwind" fn f_down(this: *mut AnyObject, _: Sel, _: *mut AnyObject) {
-        if let Some(e) = ed() { let _: Bool = msg_send![e.win, makeFirstResponder: this]; }
-    }
-    unsafe fn field_class() -> &'static AnyClass {
-        static mut CLS: Option<&'static AnyClass> = None;
-        if let Some(c) = CLS { return c; }
-        let mut b = ClassBuilder::new(c"InkboardKeyField", class!(NSView)).expect("InkboardKeyField");
-        b.add_method(sel!(keyDown:), f_key as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject));
-        b.add_method(sel!(mouseDown:), f_down as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject));
-        b.add_method(sel!(performKeyEquivalent:), f_equiv as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool);
-        b.add_method(sel!(acceptsFirstResponder), f_yes as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool);
-        let c = b.register();
-        CLS = Some(c);
-        c
-    }
-
-    unsafe fn label(parent: *mut AnyObject, s: &str, r: NSRect, size: f64) -> *mut AnyObject {
-        let l: *mut AnyObject = msg_send![class!(NSTextField), wrappingLabelWithString: ns_str(s)];
-        let _: () = msg_send![l, setFrame: r];
-        let font: *mut AnyObject = msg_send![class!(NSFont), systemFontOfSize: size];
-        let _: () = msg_send![l, setFont: font];
-        let _: () = msg_send![parent, addSubview: l];
-        l
-    }
-
-    pub unsafe fn open(a: &mut App) {
-        if let Some(e) = ed() {
-            let _: () = msg_send![e.win, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
-            crate::mac::activate_app();
-            return;
+        let (note, color) = match (&f.error, f.picked) {
+            (Some(e), _) => (e.as_str(), ORANGE),
+            (_, Some(_)) => (if cfg!(target_os = "macos") { "Delete 키를 누르면 해제, Esc를 누르면 취소" } else { "Backspace를 누르면 해제, Esc를 누르면 취소" }, MUTED),
+            _ if self.conflicts() > 0 => ("충돌은 다른 프로그램이 이미 쓰는 키입니다.", ORANGE),
+            _ => ("", MUTED),
+        };
+        text::draw_ui(pm, note, left, (FOOT + BUTTON / 2.0) * s, 12.5 * s, 0.0, color);
+        for (n, &(hit, label, _)) in BUTTONS.iter().enumerate() {
+            let (x, y, w, h) = button_area(n);
+            let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+            let (main, off) = (hit == Hit::Done, hit != Hit::Done && f.picked.is_none());
+            fill(pm, rrect(x, y, w, h, 7.0 * s), if main { col(79, 124, 255, 255) } else { col(255, 255, 255, if off { 14 } else { 32 }) });
+            if f.hover == Some(hit) && f.press.is_none() { fill(pm, rrect(x, y, w, h, 7.0 * s), col(255, 255, 255, 26)); }
+            text::draw_ui(pm, label, x + w / 2.0, y + h / 2.0, 13.5 * s, 0.5, if off { DIM } else { [255; 3] });
         }
-        let ctl = controller();
-        // 판서 모니터 가운데
-        let c = ns_rect(a.monitors[a.mon_idx]);
-        let at = NSRect::new(NSPoint::new(c.origin.x + (c.size.width - W) / 2.0, c.origin.y + (c.size.height - H) / 2.0), NSSize::new(W, H));
-        let win: *mut AnyObject = msg_send![class!(NSWindow), alloc];
-        let win: *mut AnyObject = msg_send![win, initWithContentRect: at, styleMask: 3usize, backing: 2usize, defer: false];
-        let _: () = msg_send![win, setTitle: ns_str("Inkboard · 단축키 설정")];
-        let _: () = msg_send![win, setReleasedWhenClosed: false];
-        let _: () = msg_send![win, setLevel: LEVEL];
-        let _: () = msg_send![win, setCollectionBehavior: (1usize | 256)];
-        let _: () = msg_send![win, setDelegate: ctl];
-        let content: *mut AnyObject = msg_send![win, contentView];
+        Some(pix)
+    }
 
-        // 동작 목록
-        let scroll: *mut AnyObject = msg_send![class!(NSScrollView), alloc];
-        let scroll: *mut AnyObject = msg_send![scroll, initWithFrame: rect(16.0, 16.0, 194.0, 344.0)];
-        let _: () = msg_send![scroll, setHasVerticalScroller: true];
-        let _: () = msg_send![scroll, setBorderType: 2usize];
-        let table: *mut AnyObject = msg_send![class!(NSTableView), alloc];
-        let table: *mut AnyObject = msg_send![table, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(190.0, 344.0))];
-        let col: *mut AnyObject = msg_send![class!(NSTableColumn), alloc];
-        let col: *mut AnyObject = msg_send![col, initWithIdentifier: ns_str("name")];
-        let _: () = msg_send![col, setWidth: 186.0f64];
-        let _: () = msg_send![col, setEditable: false];
-        let _: () = msg_send![table, addTableColumn: col];
-        let _: () = msg_send![table, setHeaderView: std::ptr::null_mut::<AnyObject>()];
-        let _: () = msg_send![table, setRowHeight: 22.0f64];
-        let _: () = msg_send![table, setDataSource: ctl];
-        let _: () = msg_send![table, setDelegate: ctl];
-        let _: () = msg_send![scroll, setDocumentView: table];
-        let _: () = msg_send![content, addSubview: scroll];
-
-        label(content, "변경할 키 조합을 누르세요", rect(226.0, 18.0, 244.0, 22.0), 13.0);
-        // 키 입력 칸
-        let field: *mut AnyObject = msg_send![field_class(), alloc];
-        let field: *mut AnyObject = msg_send![field, initWithFrame: rect(226.0, 48.0, 236.0, 36.0)];
-        let _: () = msg_send![field, setWantsLayer: true];
-        let layer: *mut AnyObject = msg_send![field, layer];
-        let _: () = msg_send![layer, setCornerRadius: 6.0f64];
-        let _: () = msg_send![layer, setBorderWidth: 1.5f64];
-        let accent: *mut AnyObject = msg_send![class!(NSColor), controlAccentColor];
-        let cg: *mut CGColor = msg_send![accent, CGColor];
-        let _: () = msg_send![layer, setBorderColor: cg];
-        let text: *mut AnyObject = msg_send![class!(NSTextField), labelWithString: ns_str("")];
-        let _: () = msg_send![text, setFrame: NSRect::new(NSPoint::new(8.0, 7.0), NSSize::new(220.0, 22.0))];
-        let _: () = msg_send![text, setAlignment: 1isize]; // 가운데
-        let font: *mut AnyObject = msg_send![class!(NSFont), systemFontOfSize: 16.0f64];
-        let _: () = msg_send![text, setFont: font];
-        let _: () = msg_send![field, addSubview: text];
-        let _: () = msg_send![content, addSubview: field];
-        label(content, "⌃ ⌥ ⇧ ⌘ 중 하나 이상과 함께 누르거나 기능 키\n지우기 키는 해제, Return은 저장입니다.\n설정 중에는 단축키가 정지됩니다.",
-            rect(226.0, 94.0, 246.0, 70.0), 12.0);
-        for (title, s, x, y) in [
-            ("기본값", sel!(kbDefault:), 226.0, 174.0), ("해제", sel!(kbClear:), 350.0, 174.0),
-            ("저장", sel!(kbSave:), 226.0, 324.0), ("취소", sel!(kbCancel:), 350.0, 324.0),
-        ] {
-            let b: *mut AnyObject = msg_send![class!(NSButton), buttonWithTitle: ns_str(title), target: ctl, action: s];
-            let _: () = msg_send![b, setFrame: rect(x, y, 112.0, 36.0)];
-            if title == "저장" { let _: () = msg_send![b, setKeyEquivalent: ns_str("")]; }
-            let _: () = msg_send![content, addSubview: b];
-        }
-
-        ED = Some(Ed { win, table, field, text, row: 0, pending: 0 });
-        for (id, _, _) in HOTKEYS { UnregisterHotKey(a.toolbar, id); }
-        let idx: *mut AnyObject = msg_send![class!(NSIndexSet), indexSetWithIndex: 0usize];
-        let _: () = msg_send![table, selectRowIndexes: idx, byExtendingSelection: false];
-        show(a.keys.values[0]);
-        let _: () = msg_send![win, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
-        crate::mac::activate_app();
-        let _: Bool = msg_send![win, makeFirstResponder: field];
+    /// 시험에서 그림으로 볼 때
+    #[cfg(test)]
+    pub fn picture(&mut self, s: f32, picked: Option<usize>, key: Option<u16>) -> Pixmap {
+        self.form = Form { s, picked, hover: Some(Hit::Row(3)), ..Default::default() };
+        if let Some(k) = key { self.set(null_mut(), k); }
+        self.draw().unwrap()
     }
 }
 
-#[cfg(target_os = "macos")]
-pub unsafe fn open(a: &mut App) { editor::open(a) }
+/// 지금 누르고 있는 수정 키
+fn held() -> u16 {
+    let bit = |vk: u16, bit: u16| if key_down(vk) { bit } else { 0 };
+    let command = if cfg!(target_os = "macos") { bit(VK_LWIN, 0x800) } else { 0 };
+    bit(VK_SHIFT, 0x100) | bit(VK_CONTROL, 0x200) | bit(VK_MENU, 0x400) | command
+}
 
+/// 한글 입력 상태에서는 어떤 글자 키든 같은 값으로 오므로 자판의 자리로 찾는다
 #[cfg(windows)]
+unsafe fn real_key(vk: u16, lp: LPARAM) -> u16 {
+    if vk == VK_PROCESSKEY { MapVirtualKeyW((lp >> 16 & 0xff) as u32, MAPVK_VSC_TO_VK) as u16 } else { vk }
+}
+#[cfg(target_os = "macos")]
+unsafe fn real_key(vk: u16, _: LPARAM) -> u16 { vk }
+
+unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if !has_app() || app().keys.editor != h { return DefWindowProcW(h, msg, w, l); }
+    let a = app();
+    let (toolbar, keys) = (a.toolbar, &mut a.keys);
+    match msg {
+        // 누를 것이 없는 곳을 끌면 창이 움직인다
+        WM_NCHITTEST => {
+            let mut p = POINT { x: lo(l) as i32, y: hi(l) as i32 };
+            ScreenToClient(h, &mut p);
+            return if keys.find(p.x as f32, p.y as f32).is_some() { HTCLIENT } else { HTCAPTION } as LRESULT;
+        }
+        WM_SETCURSOR => {
+            SetCursor(LoadCursorW(null_mut(), if (l & 0xffff) as u32 == HTCLIENT { IDC_HAND } else { IDC_ARROW }));
+            return 1;
+        }
+        WM_MOUSEMOVE => {
+            let now = keys.find(lo(l), hi(l));
+            if now == keys.form.hover { return 0; }
+            keys.form.hover = now;
+            track_leave(h);
+        }
+        MOUSE_LEAVE => keys.form.hover = None,
+        WM_LBUTTONDOWN => {
+            keys.form.press = keys.find(lo(l), hi(l));
+            if keys.form.press.is_some() { SetCapture(h); }
+        }
+        WM_LBUTTONUP => {
+            let pressed = keys.form.press.take().filter(|p| keys.find(lo(l), hi(l)) == Some(*p));
+            ReleaseCapture();
+            match pressed {
+                Some(Hit::Row(i)) => keys.pick((keys.form.picked != Some(i)).then_some(i)),
+                Some(Hit::Clear) => keys.set(toolbar, 0),
+                Some(Hit::Default) => { let i = keys.form.picked.unwrap_or(0); keys.set(toolbar, defaults()[i]) }
+                Some(Hit::Done) => { DestroyWindow(h); return 0; }
+                None => {}
+            }
+        }
+        // Alt+F4는 창을 닫는다
+        WM_SYSKEYDOWN if w == 0x73 && held() == 0x400 => return DefWindowProcW(h, msg, w, l),
+        // 창이 뜨기 전부터 누르고 있던 키와 되풀이는 넘긴다
+        WM_KEYDOWN | WM_SYSKEYDOWN if l >> 30 & 1 == 0 => match typed(real_key(w as u16, l), held(), keys.form.picked.is_some()) {
+            Typed::Set(k) => keys.set(toolbar, k),
+            Typed::Move(by) => keys.step(by),
+            Typed::Cancel if keys.form.picked.is_some() => keys.pick(None),
+            Typed::Cancel => { DestroyWindow(h); return 0; }
+            Typed::Nothing => return 0,
+        },
+        WM_KEYDOWN | WM_SYSKEYDOWN => return 0,
+        // Alt를 떼거나 글자 키와 함께 눌러도 창 메뉴로 넘어가지 않게 한다
+        #[cfg(windows)]
+        WM_SYSKEYUP | WM_SYSCHAR => return 0,
+        WM_CLOSE => { DestroyWindow(h); return 0; }
+        WM_DESTROY => {
+            keys.editor = null_mut();
+            give_back_keys();
+            register(a);
+            return 0;
+        }
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    if let Some(pix) = a.keys.draw() { upload(h, &pix, None); }
+    0
+}
+
 pub unsafe fn open(a: &mut App) {
     if !a.keys.editor.is_null() {
         SetForegroundWindow(a.keys.editor);
+        SetFocus(a.keys.editor);
         return;
     }
-    InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_HOTKEY_CLASS,
-    });
-    let class = wide("InkboardShortcuts");
-    let inst = GetModuleHandleW(null());
-    let mut wc: WNDCLASSW = std::mem::zeroed();
-    wc.hInstance = inst;
-    wc.lpfnWndProc = Some(proc);
-    wc.lpszClassName = class.as_ptr();
-    wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-    wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
-    RegisterClassW(&wc);
+    let h = window::create("InkboardShortcuts", "Inkboard · 단축키 설정", proc, IDC_ARROW, LAYER, a.toolbar);
+    if h.is_null() { return warn(a.toolbar, "단축키 창을 열 수 없습니다."); }
     let m = a.monitors[a.mon_idx];
-    let dpi = GetDpiForWindow(a.toolbar) as i32;
-    let px = |v: i32| v * dpi / 96;
-    let style = WS_CAPTION | WS_SYSMENU;
-    let mut rect = RECT {
-        left: 0,
-        top: 0,
-        right: px(480),
-        bottom: px(378),
-    };
-    AdjustWindowRectExForDpi(&mut rect, style, 0, WS_EX_TOPMOST, dpi as u32);
-    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-    let h = CreateWindowExW(
-        WS_EX_TOPMOST,
-        class.as_ptr(),
-        wide("Inkboard · 단축키 설정").as_ptr(),
-        style,
-        (m.left + m.right - width) / 2,
-        (m.top + m.bottom - height) / 2,
-        width,
-        height,
-        a.toolbar,
-        null_mut(),
-        inst,
-        null(),
-    );
-    if h.is_null() {
-        warn(a.toolbar, "설정 창을 열 수 없습니다.");
-        return;
-    }
+    let (w, t) = ((m.right - m.left) as f32, (m.bottom - m.top) as f32);
+    // 화면이 작으면 모두 보이게 줄인다
+    let s = (GetDpiForWindow(a.toolbar).max(96) as f32 / 96.0).min(w / WIDTH).min(t / HEIGHT);
+    // 충돌한 것이 있으면 그것부터 고르게 한다
+    a.keys.form = Form { s, picked: a.keys.failed.iter().position(|f| *f), ..Default::default() };
+    let Some(pix) = a.keys.draw() else { DestroyWindow(h); return };
     a.keys.editor = h;
-    for (id, _, _) in HOTKEYS {
-        UnregisterHotKey(a.toolbar, id);
-    }
-    let font = CreateFontW(
-        -px(15),
-        0,
-        0,
-        0,
-        400,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        0,
-        0,
-        wide("맑은 고딕").as_ptr(),
-    );
-    a.keys.font = font;
-    let control = |class: *const u16, id: usize, label: &str, style: u32, x, y, w, b| {
-        let c = CreateWindowExW(
-            0,
-            class,
-            wide(label).as_ptr(),
-            WS_CHILD | WS_VISIBLE | style,
-            px(x),
-            px(y),
-            px(w),
-            px(b),
-            h,
-            id as _,
-            inst,
-            null(),
-        );
-        SendMessageW(c, WM_SETFONT, font as usize, 1);
-        c
-    };
-    let list = control(
-        wide("LISTBOX").as_ptr(),
-        1,
-        "",
-        WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32 | LBS_NOINTEGRALHEIGHT as u32,
-        16,
-        16,
-        194,
-        344,
-    );
-    for i in 0..HOTKEYS.len() {
-        let suffix = if a.keys.failed[i] {
-            " (충돌)"
-        } else if a.keys.values[i] == 0 {
-            " (해제)"
-        } else {
-            ""
-        };
-        let entry = format!("{}{}", name(i), suffix);
-        SendMessageW(list, LB_ADDSTRING, 0, wide(&entry).as_ptr() as isize);
-    }
-    SendMessageW(list, LB_SETCURSEL, 0, 0);
-    let label = wide("STATIC");
-    control(
-        label.as_ptr(),
-        0,
-        "변경할 키 조합을 누르세요",
-        0,
-        226,
-        20,
-        244,
-        24,
-    );
-    let field = control(
-        HOTKEY_CLASSW,
-        2,
-        "",
-        WS_TABSTOP | WS_BORDER,
-        226,
-        54,
-        236,
-        34,
-    );
-    if field.is_null() || list.is_null() {
-        warn(h, "단축키 입력창을 열 수 없습니다.");
-        DestroyWindow(h);
-        return;
-    }
-    show_key(h, a.keys.values[0]);
-    control(
-        label.as_ptr(),
-        0,
-        "Ctrl, Alt, Shift 조합 또는 기능 키\r\n설정 중에는 단축키가 정지됩니다.",
-        0,
-        226,
-        98,
-        246,
-        64,
-    );
-    let button = wide("BUTTON");
-    for (id, title, x, y) in [
-        (3, "기본값", 226, 174),
-        (4, "해제", 350, 174),
-        (5, "저장", 226, 324),
-        (6, "취소", 350, 324),
-    ] {
-        control(button.as_ptr(), id, title, WS_TABSTOP, x, y, 112, 36);
-    }
+    for (id, _, _) in HOTKEYS { UnregisterHotKey(a.toolbar, id); }
+    let at = POINT { x: (m.left + m.right - pix.width() as i32) / 2, y: (m.top + m.bottom - pix.height() as i32) / 2 };
+    upload(h, &pix, Some(at));
     take_keys();
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
-    SetFocus(field);
+    SetFocus(h);
 }
 
 #[cfg(test)]
@@ -614,5 +392,48 @@ mod tests {
             assert!(i == 0 || id > HOTKEYS[i - 1].0);
             assert!(valid(defaults()[i]));
         }
+    }
+
+    #[test]
+    fn typed_keys() {
+        assert_eq!(typed(b'A' as u16, 0x300, true), Typed::Set(0x341));
+        assert_eq!((typed(VK_BACK, 0, true), typed(VK_ESCAPE, 0, true)), (Typed::Set(0), Typed::Cancel));
+        assert_eq!((typed(VK_UP, 0, true), typed(VK_UP, 0x200, true)), (Typed::Move(-1), Typed::Set(0x226)));
+        for vk in [0x10, 0x11, 0x12, 0x15, 0x5B, 0xA2] { assert_eq!(typed(vk, 0x700, true), Typed::Nothing); }
+        assert_eq!(caps(0x700 | b'C' as u16).len(), 4);
+        assert_eq!(caps(0x74), ["F5"]);
+    }
+
+    /// 고른 줄에만 저장되고, 안 되는 키는 까닭을 남긴다.
+    #[test]
+    fn form_saves_at_once() {
+        let mut k = Keys::load();
+        k.values = defaults();
+        k.form.s = 1.0;
+        for i in 0..HOTKEYS.len() {
+            let (x, y, w, h) = row_area(i);
+            assert_eq!(k.find(x + w / 2.0, y + h / 2.0), Some(Hit::Row(i)));
+        }
+        let (x, y, ..) = button_area(0);
+        assert_eq!(k.find(x + 5.0, y + 5.0), None); // 고른 것이 없으면 해제할 것도 없다
+        k.pick(Some(2));
+        assert_eq!(k.find(x + 5.0, y + 5.0), Some(Hit::Clear));
+        k.failed[2] = true;
+        for bad in [b'A' as u16, 0x77b, defaults()[0], defaults()[0] | 0x1000] {
+            k.set(null_mut(), bad);
+            assert!(k.form.error.is_some() && k.form.picked == Some(2) && k.values == defaults(), "{bad:x}");
+        }
+        k.set(null_mut(), 0x241);
+        assert_eq!((k.values[2], k.failed[2], k.form.picked, k.form.error.is_none()), (0x241, false, None, true));
+        k.step(1);
+        assert_eq!(k.form.picked, Some(0));
+        k.step(-1);
+        assert_eq!(k.form.picked, Some(0));
+        k.set(null_mut(), 0);
+        assert_eq!(k.values[0], 0);
+        assert!(HOTKEYS.iter().enumerate().all(|(i, _)| {
+            let keys: f32 = caps(defaults()[i]).iter().map(|c| (text::ui_width(c, 11.5) + 11.0).max(20.0) + 4.0).sum();
+            text::ui_width(name(i), 13.0) + text::ui_width("충돌", 12.0) + keys + 40.0 < COL
+        }), "줄에 다 들어가지 않는다");
     }
 }

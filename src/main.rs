@@ -33,6 +33,7 @@ mod hotkeys;
 mod icons;
 mod ink;
 mod lesson;
+mod markup;
 mod monitor;
 mod overlay;
 mod pages;
@@ -46,6 +47,7 @@ mod presenter;
 mod region;
 mod select;
 mod settings;
+mod share;
 mod shortcuts;
 mod smoke;
 mod surface;
@@ -74,6 +76,9 @@ struct Shape {
     /// 텍스트 도형일 때 내용과 글꼴 번호
     text: String,
     font: usize,
+    /// 마크다운과 수식을 모양으로 보인다. 1.2까지 쓴 글자는 쓴 그대로 둔다
+    #[serde(default)]
+    rich: bool,
 }
 
 const PALETTE: [[u8; 3]; 8] = [
@@ -86,10 +91,12 @@ const ERASER_R: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
-    Tool(Tool), Color(usize), Size(usize), Board(Board), Visible, Preset(usize), CustomPick,
+    Tool(Tool), Color(usize), Size(usize), Board(Board), Visible, Preset(usize),
     Undo, Redo, Capture, FullShot, AreaShot, PointerMenu, Clock, MonitorPick(usize), Clear, ClearDoc, Close, OpenFolder,
     LineGroup, ShapeGroup, SizeBtn, ColorBtn, More, BoardGroup, PickFolder,
     PenGroup, Sv, Hue, FontPick, FontMenu, FontChoice(usize), Back, OpenPdf, Shortcuts, DefaultShot(bool), Lesson(i32), Effect(i32), UiScale(usize),
+    /// 깔려 있는 글꼴과 그 목록의 쪽 넘기기(0은 쪽 번호)
+    FontAny(usize), FontPage(i32), ShareMenu, ShareOn, ShareCopy,
 }
 
 struct App {
@@ -147,6 +154,8 @@ struct App {
     fly_pinned: bool,
     fly_pos: POINT,
     fly_hover: Option<Act>,
+    /// 색 패널이 고치는 칸
+    pick_slot: usize,
     pick_hsv: (f32, f32, f32),
     pick_drag: Option<Act>,
     // 텍스트 입력
@@ -157,6 +166,8 @@ struct App {
     text_origin: (f32, f32),
     text_px: f32,
     text_color: [u8; 3],
+    /// 고치고 있는 글자 도형
+    text_old: Option<Rc<Shape>>,
     // 캡처 썸네일
     toast_card: Option<Surface>,
     toast_alpha: u8,
@@ -172,6 +183,9 @@ struct App {
     region: Option<region::Selection>,
     lesson: lesson::Lesson,
     time: time_screen::TimeScreen,
+    share: share::Share,
+    /// 모든 글꼴 목록에서 보고 있는 쪽
+    font_page: usize,
 }
 
 static mut APP: *mut App = null_mut();
@@ -199,12 +213,13 @@ impl App {
             tool: Tool::Pen, pen_kind: Tool::Pen, line_kind: Tool::Line, shape_kind: Tool::Rect,
             color: 6, size: 2, palette: load_palette(), board: Board::Transparent, visible: true,
             toolbar_hidden: false, hover: None, press: None, saved: false, history: (false, false),
-            fly: None, fly_pinned: false, fly_pos: POINT { x: 0, y: 0 }, fly_hover: None, pick_hsv: (0.0, 0.0, 0.0), pick_drag: None,
+            fly: None, fly_pinned: false, fly_pos: POINT { x: 0, y: 0 }, fly_hover: None, pick_slot: CUSTOM_SLOT, pick_hsv: (0.0, 0.0, 0.0), pick_drag: None,
             text_win: null_mut(), text_edit: null_mut(), text_font: null_mut(), text_brush: null_mut(),
-            text_origin: (0.0, 0.0), text_px: 20.0, text_color: [0, 0, 0],
+            text_origin: (0.0, 0.0), text_px: 20.0, text_color: [0, 0, 0], text_old: None,
             toast_card: None, toast_alpha: 0, toast_path: None,
             fx: Default::default(), keys: shortcuts::Keys::load(), pages: Default::default(), tape: Default::default(),
             export: None, export_asking: false, region: None, lesson: Default::default(), time: time_screen::TimeScreen::new(),
+            share: Default::default(), font_page: 0,
         })
     }
 
@@ -442,11 +457,12 @@ fn main() {
     config::migrate();
     diag::catch_crash();
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--pdf") {
+    let first = args.next();
+    if first.as_deref() == Some("--pdf") {
         let (file, at) = viewer_args(args);
         return pdf::run(file, at);
     }
-    unsafe { run(); }
+    unsafe { run(first.as_deref() == Some("--share")); }
 }
 
 /// `Inkboard --pdf [파일] [--at X Y]`: 내장 PDF 뷰어를 별도 프로세스로 실행한다. X, Y는 띄울 모니터 안의 한 점이다.
@@ -460,7 +476,8 @@ fn viewer_args(mut args: impl Iterator<Item = String>) -> (Option<String>, Optio
     (file, at)
 }
 
-unsafe fn run() {
+/// `share`이면 화면 공유를 켠 채로 시작한다 (`Inkboard --share`).
+unsafe fn run(share: bool) {
     CreateMutexW(null(), 0, wide(&smoke::instance()).as_ptr());
     if GetLastError() == ERROR_ALREADY_EXISTS {
         // 이미 실행 중이면 숨겨 둔 툴바를 띄우고 끝낸다
@@ -502,6 +519,7 @@ unsafe fn run() {
     // macOS: 캡처와 확대에 필요한 화면 기록 권한을 처음 실행할 때 묻는다 (한 번만 뜬다)
     #[cfg(target_os = "macos")]
     screen_access();
+    if share { share::toggle(a); a.refresh_toolbar(); }
 
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

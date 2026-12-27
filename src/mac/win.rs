@@ -206,6 +206,8 @@ pub unsafe fn FillRect(dc: HDC, _: *const RECT, br: HBRUSH) -> i32 {
 
 pub struct Win {
     pub proc_: WNDPROC,
+    /// GWLP_USERDATA
+    data: isize,
     pub ns: *mut AnyObject,
     pub view: *mut AnyObject,
     pub img: *mut AnyObject,
@@ -308,7 +310,7 @@ pub unsafe fn CreateWindowExW(ex: u32, class: PCWSTR, _title: PCWSTR, style: u32
     let cname = from_wide(class);
     let rect = RECT { left: x, top: y, right: x + w.max(1), bottom: y + h.max(1) };
     let mut wv = Box::new(Win {
-        proc_: None, ns: null_mut(), view: null_mut(), img: null_mut(), class: cname.clone(), ex, style, parent,
+        proc_: None, data: 0, ns: null_mut(), view: null_mut(), img: null_mut(), class: cname.clone(), ex, style, parent,
         id: menu as isize, rect, timers: HashMap::new(), props: HashMap::new(), alive: true, edit: false,
         cursor: null_mut(), font: null_mut(), level: level_for(&cname), tracking: null_mut(),
     });
@@ -540,7 +542,7 @@ pub unsafe fn ClientToScreen(h: HWND, p: *mut POINT) -> BOOL {
 pub unsafe fn GetParent(h: HWND) -> HWND { win(h).map_or(null_mut(), |w| w.parent) }
 pub unsafe fn GetWindowLongPtrW(h: HWND, i: i32) -> isize {
     let Some(w) = win(h) else { return 0 };
-    match i { GWL_EXSTYLE => w.ex as isize, GWLP_WNDPROC => w.proc_.map_or(0, |f| f as usize as isize), _ => 0 }
+    match i { GWL_EXSTYLE => w.ex as isize, GWLP_WNDPROC => w.proc_.map_or(0, |f| f as usize as isize), GWLP_USERDATA => w.data, _ => 0 }
 }
 pub unsafe fn SetWindowLongPtrW(h: HWND, i: i32, v: isize) -> isize {
     let Some(w) = win(h) else { return 0 };
@@ -553,6 +555,7 @@ pub unsafe fn SetWindowLongPtrW(h: HWND, i: i32, v: isize) -> isize {
             }
             old as isize
         }
+        GWLP_USERDATA => std::mem::replace(&mut w.data, v),
         GWLP_WNDPROC => {
             let old = w.proc_.map_or(0, |f| f as usize as isize);
             w.proc_ = if v == 0 { None } else { Some(std::mem::transmute::<isize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(v)) };
@@ -566,6 +569,7 @@ pub unsafe fn SetWindowLongW(h: HWND, i: i32, v: i32) -> i32 { SetWindowLongPtrW
 pub unsafe fn CallWindowProcW(f: WNDPROC, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match f { Some(f) => f(h, msg, wp, lp), None => 0 }
 }
+pub unsafe fn IsWindow(h: HWND) -> BOOL { win(h).is_some() as BOOL }
 pub unsafe fn SendMessageW(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(w) = win(h) {
         if w.edit {
@@ -851,6 +855,12 @@ pub unsafe fn PostQuitMessage(_: i32) {
 }
 
 /// 모달 대화상자를 띄운다.
+/// `h`를 닫을 때까지 기다린다. 그동안 다른 창은 눌리지 않는다
+pub unsafe fn run_modal(h: HWND) {
+    let Some(w) = win(h) else { return };
+    let _: isize = msg_send![ns_app(), runModalForWindow: w.ns];
+}
+pub unsafe fn stop_modal() { let _: () = msg_send![ns_app(), stopModal]; }
 pub unsafe fn with_modal<T>(f: impl FnOnce() -> T) -> T {
     let levels = || for &w in wins().iter() { if (*w).alive && !(*w).ns.is_null() { apply_level(&*w); } };
     MODAL += 1;
@@ -953,6 +963,14 @@ unsafe extern "C-unwind" fn v_key(this: *mut AnyObject, _: Sel, ev: *mut AnyObje
     let vk = super::os::vk_from_mac(code);
     if vk != 0 { call(h, WM_KEYDOWN, vk as usize, if rep { 1 << 30 } else { 0 }); }
 }
+/// ⌘나 ⌃와 함께 누른 키는 keyDown보다 먼저 여기로 온다. 단축키 창에서는 메뉴로 넘기지 않고 받아 적는다
+unsafe extern "C-unwind" fn v_equiv(this: *mut AnyObject, sel: Sel, ev: *mut AnyObject) -> Bool {
+    let wnd: *mut AnyObject = msg_send![this, window];
+    let h = by_ns(wnd);
+    if h.is_null() || !crate::has_app() || crate::app().keys.editor != h { return Bool::NO; }
+    v_key(this, sel, ev);
+    Bool::YES
+}
 unsafe extern "C-unwind" fn v_yes(_: *mut AnyObject, _: Sel) -> Bool { Bool::YES }
 unsafe extern "C-unwind" fn v_first_mouse(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> Bool { Bool::YES }
 
@@ -979,6 +997,7 @@ unsafe fn view_class() -> &'static AnyClass {
         (sel!(mouseExited:), v_exit as E), (sel!(mouseEntered:), v_enter as E), (sel!(cursorUpdate:), v_cursor as E),
         (sel!(scrollWheel:), v_scroll as E), (sel!(keyDown:), v_key as E),
     ] { b.add_method(s, f); }
+    b.add_method(sel!(performKeyEquivalent:), v_equiv as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool);
     b.add_method(sel!(isFlipped), v_yes as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool);
     b.add_method(sel!(acceptsFirstResponder), v_yes as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool);
     b.add_method(sel!(acceptsFirstMouse:), v_first_mouse as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool);

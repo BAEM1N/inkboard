@@ -50,9 +50,9 @@ pub fn is_on(a: &App, id: i32) -> bool {
 /// 녹화나 재생이 진행 중이면 알리고, 끝나면 감춘다.
 pub unsafe fn hud(a: &mut App) {
     let lines: Vec<(&str, [u8; 3])> = [
-        (a.export.is_some(), "GIF 저장 중", [157, 184, 255]),
-        (a.tape.recording.is_some(), "● 판서 녹화 중", [255, 120, 110]),
-        (a.tape.playing.is_some(), "▶ 판서 재생 중", [157, 184, 255]),
+        (a.export.is_some(), "GIF 저장 중", settings::BLUE),
+        (a.tape.recording.is_some(), "판서 녹화 중", [255, 85, 75]),
+        (a.tape.playing.is_some(), "판서 재생 중", settings::BLUE),
     ].into_iter().filter(|l| l.0).map(|l| (l.1, l.2)).collect();
     let (m, f) = (a.monitors[a.mon_idx], &mut a.lesson);
     if lines.is_empty() {
@@ -63,14 +63,15 @@ pub unsafe fn hud(a: &mut App) {
     let key = format!("{}:{}:{s}:{lines:?}", m.left, m.top);
     if key == f.last { return; }
     f.last = key;
-    let (w, h) = (212. * s, (12. + lines.len() as f32 * 36.) * s);
-    let Some(mut pix) = Pixmap::new(w.ceil() as u32, h.ceil() as u32) else { return };
+    let (w, h) = (2. * M + 148., 2. * M + 10. + lines.len() as f32 * 30.);
+    let Some(mut pix) = panel((w * s).ceil() as u32, (h * s).ceil() as u32, s) else { return };
     let mut pm = pix.as_mut();
-    fill(&mut pm, rrect(0., 0., w, h, 10. * s), bgra([23, 28, 38], 230));
     for (i, (line, color)) in lines.iter().enumerate() {
-        text::draw_str_center(&mut pm, line, w / 2., (24. + 36. * i as f32) * s, 22. * s, *color);
+        let y = (M + 20. + 30. * i as f32) * s;
+        fill(&mut pm, PathBuilder::from_circle((M + 20.) * s, y, 4.5 * s), col(color[0], color[1], color[2], 255));
+        text::draw_ui(&mut pm, line, (M + 35.) * s, y, 14.5 * s, 0., settings::FG);
     }
-    let pad = (16. * s) as i32;
+    let pad = (8. * s) as i32;
     upload(f.hud, &pix, Some(POINT { x: m.left + pad, y: m.top + pad }));
     ShowWindow(f.hud, SW_SHOWNOACTIVATE);
     keep_top(a);

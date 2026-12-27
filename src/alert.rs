@@ -1,4 +1,4 @@
-//! 앱 모양의 알림 창과 확인 창(Windows). 답할 때까지 기다린다. macOS는 시스템 알림 창을 쓴다(`window::message`).
+//! 앱 모양의 알림 창과 확인 창. 답할 때까지 기다린다.
 use crate::*;
 
 const W: f32 = 420.0; // 가장 넓을 때의 폭
@@ -25,7 +25,7 @@ pub struct Alert {
 }
 
 /// `max` 폭에 맞춰 줄을 나눈다. 낱말 사이에서 나누고, 파일 경로처럼 긴 낱말만 중간에서 자른다.
-fn wrap(text: &str, max: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+pub fn wrap(text: &str, max: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
     let mut out = vec![];
     for para in text.split('\n') {
         let mut line = String::new();
@@ -111,10 +111,8 @@ impl Alert {
     }
 }
 
-#[cfg(windows)]
 pub use win::show;
 
-#[cfg(windows)]
 mod win {
     use super::*;
 
@@ -133,14 +131,20 @@ mod win {
         let state = Box::into_raw(Box::new(Alert::new(text, buttons, danger, GetDpiForWindow(hwnd).max(96) as f32 / 96.0)));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
         let shown = (*state).draw().and_then(|p| Surface::of(&p)).is_some_and(|p| p.show(hwnd, Some(POINT { x: cx - p.w / 2, y: cy - p.h / 2 }), 255, None));
+        #[cfg(windows)]
         let locked = shown && !owner.is_null() && EnableWindow(owner, 0) == 0;
         if shown {
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
             SetFocus(hwnd);
+            #[cfg(windows)]
             windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONWARNING);
         }
+        #[cfg(target_os = "macos")]
+        if shown { run_modal(hwnd); }
+        #[cfg(windows)]
         let mut msg: MSG = std::mem::zeroed();
+        #[cfg(windows)]
         while shown && (*state).answer.is_none() {
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 // 앱이 끝나는 중이다. 바깥의 메시지 고리도 끝나게 다시 알린다
@@ -151,6 +155,7 @@ mod win {
             DispatchMessageW(&msg);
         }
         // 닫기 전에 풀어야 주인 창이 다시 활성 창이 된다
+        #[cfg(windows)]
         if locked { EnableWindow(owner, 1); }
         if IsWindow(hwnd) != 0 {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -197,11 +202,15 @@ mod win {
             // 주인 창과 함께 닫혔다
             WM_NCDESTROY => {
                 at.answer = Some(0);
+                #[cfg(target_os = "macos")]
+                stop_modal();
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
+        #[cfg(target_os = "macos")]
+        if at.answer.is_some() { stop_modal(); }
         if at.answer.is_none() && was != (at.focus, at.ring, at.hover, at.press) {
             if let Some(pix) = at.draw() { upload(hwnd, &pix, None); }
         }
