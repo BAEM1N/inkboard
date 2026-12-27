@@ -1,0 +1,22 @@
+name: 검사
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-Dwarnings -Ctarget-feature=+crt-static' || '-Dwarnings' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo clippy --release --locked --all-targets
+      - run: cargo test --release --locked

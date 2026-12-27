@@ -1,7 +1,9 @@
-//! Cursor-anchored, click-through presentation windows on the ink monitor.
+//! 발표 효과: 스포트라이트, 돋보기, 전체화면 확대. 커서를 따라다니고 클릭은 아래 창으로 넘긴다.
 use crate::*;
+
 #[cfg(windows)]
-use windows_sys::Win32::UI::Magnification::*;
+#[path = "lens.rs"]
+mod lens;
 
 pub const TIMER: usize = 33;
 
@@ -19,29 +21,22 @@ pub struct Presenter {
     zoom: Zoom,
     step: i32,
     radius: i32,
+    /// 스포트라이트 바깥을 어둡게 덮는 창
     shade: HWND,
+    /// 확대한 화면을 보여 주는 창
     host: HWND,
-    mag: HWND,
+    #[cfg(windows)]
+    lens: Option<lens::Lens>,
+    /// 마지막으로 그린 커서 자리와 반경. 없으면 감춘 상태
     last: Option<(i32, i32, i32)>,
 }
 
+/// 확대했을 때 보여 줄 원본 범위. 커서 아래의 원본 픽셀은 제자리에 남는다.
+#[cfg(any(windows, test))]
 fn source(start: i32, end: i32, cursor: i32, factor: f32) -> (i32, i32) {
-    // The physical mouse position stays over the same source pixel.
     let width = ((end - start) as f32 / factor).ceil() as i32;
     let left = (cursor - ((cursor - start) as f32 / factor).round() as i32).min(end - width);
     (left, left + width)
-}
-
-#[cfg(windows)]
-unsafe fn region(hwnd: HWND, r: HRGN) -> bool {
-    if r.is_null() {
-        return false;
-    }
-    if SetWindowRgn(hwnd, r, 1) == 0 {
-        DeleteObject(r);
-        return false;
-    }
-    true
 }
 
 impl Presenter {
@@ -50,314 +45,180 @@ impl Presenter {
             17 => self.spot,
             18 => self.zoom == Zoom::Lens,
             19 => self.zoom == Zoom::Full,
-            22 => !self.spot && !self.zoomed(),
+            22 => !self.enabled(),
             _ => false,
         }
     }
+    fn enabled(&self) -> bool { self.spot || self.zoomed() }
+
+    /// 툴바 버튼을 누를 때마다 켤 다음 효과
     pub fn next(&self) -> i32 {
-        if self.spot {
-            18
-        } else if self.zoom == Zoom::Lens {
-            19
-        } else if self.zoom == Zoom::Full {
-            22
-        } else {
-            17
+        match self.zoom {
+            _ if self.spot => 18,
+            Zoom::Lens => 19,
+            Zoom::Full => 22,
+            Zoom::Off => 17,
         }
     }
-    pub fn zoomed(&self) -> bool {
-        self.zoom != Zoom::Off
+    pub fn zoomed(&self) -> bool { self.zoom != Zoom::Off }
+    fn factor(&self) -> f32 { 2.0 + self.step as f32 * 0.5 }
+
+    pub fn amount(&self) -> String {
+        if self.spot { format!("{}", 140 + self.radius * 20) } else { format!("{}×", self.factor()) }
     }
-    fn factor(&self) -> f32 {
-        2.0 + self.step as f32 * 0.5
-    }
-    pub fn label(&self, id: i32) -> String {
+
+    pub fn change(&mut self, id: i32) {
         match id {
-            17 => "스포트라이트".into(),
-            18 => "돋보기".into(),
-            19 => "전체화면".into(),
-            20 => "−".into(),
-            21 => "+".into(),
-            22 => "효과 끄기".into(),
-            _ if self.spot && self.zoom == Zoom::Off => format!("{}", 140 + self.radius * 20),
-            _ => format!("{}×", self.factor()),
-        }
-    }
-    fn change(&mut self, id: i32) {
-        match id {
-            17 => {
-                self.spot = !self.spot;
-                self.zoom = Zoom::Off;
-            }
-            18 => {
-                self.spot = false;
-                self.zoom = if self.zoom == Zoom::Lens {
-                    Zoom::Off
-                } else {
-                    Zoom::Lens
-                }
-            }
-            19 => {
-                self.spot = false;
-                self.zoom = if self.zoom == Zoom::Full {
-                    Zoom::Off
-                } else {
-                    Zoom::Full
-                };
+            17 => (self.spot, self.zoom) = (!self.spot, Zoom::Off),
+            18 | 19 => {
+                let to = if id == 18 { Zoom::Lens } else { Zoom::Full };
+                (self.spot, self.zoom) = (false, if self.zoom == to { Zoom::Off } else { to });
             }
             20 | 21 => {
                 let d = if id == 20 { -1 } else { 1 };
-                if self.spot && self.zoom == Zoom::Off {
-                    self.radius = (self.radius + d).clamp(-4, 9);
-                } else {
-                    self.step = (self.step + d).clamp(-1, 6);
-                }
+                if self.spot { self.radius = (self.radius + d).clamp(-4, 9); } else { self.step = (self.step + d).clamp(-1, 6); }
             }
-            22 => {
-                self.spot = false;
-                self.zoom = Zoom::Off;
-            }
+            22 => (self.spot, self.zoom) = (false, Zoom::Off),
             _ => {}
         }
     }
-    #[cfg(windows)]
-    unsafe fn create(&mut self, a: &App) -> bool {
-        let class = wide("InkboardPresentation");
-        let instance = GetModuleHandleW(null());
-        let mut wc: WNDCLASSW = std::mem::zeroed();
-        wc.hInstance = instance;
-        wc.lpfnWndProc = Some(DefWindowProcW);
-        wc.lpszClassName = class.as_ptr();
-        wc.hbrBackground = GetStockObject(BLACK_BRUSH) as _;
-        RegisterClassW(&wc);
-        let popup = |alpha| {
-            let win = CreateWindowExW(
-                WS_EX_TOPMOST
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT,
-                class.as_ptr(),
-                null(),
-                WS_POPUP | WS_CLIPCHILDREN,
-                0,
-                0,
-                1,
-                1,
-                null_mut(),
-                null_mut(),
-                instance,
-                null(),
-            );
-            SetLayeredWindowAttributes(win, 0, alpha, LWA_ALPHA);
-            win
-        };
-        if self.shade.is_null() {
-            self.shade = popup(166);
-        }
-        if self.shade.is_null() {
-            return false;
-        }
-        if self.zoom == Zoom::Off || !self.mag.is_null() {
-            return true;
-        }
-        if MagInitialize() == 0 {
-            return false;
-        }
-        self.host = popup(255);
-        self.mag = CreateWindowExW(
-            0,
-            WC_MAGNIFIERW,
-            null(),
-            WS_CHILD | WS_VISIBLE,
-            0,
-            0,
-            1,
-            1,
-            self.host,
-            null_mut(),
-            instance,
-            null(),
-        );
-        let mut excluded = [
-            self.host,
-            self.shade,
-            a.toolbar,
-            a.flyout,
-            a.toast,
-            a.lesson.hud,
-        ];
-        if self.mag.is_null()
-            || MagSetWindowFilterList(
-                self.mag,
-                MW_FILTERMODE_EXCLUDE,
-                excluded.len() as i32,
-                excluded.as_mut_ptr(),
-            ) == 0
-        {
-            DestroyWindow(self.host);
-            self.host = null_mut();
-            self.mag = null_mut();
-            MagUninitialize();
-            return false;
-        }
-        true
-    }
-    pub unsafe fn raise(&self) {
-        for win in [self.shade, self.host] {
-            if !win.is_null() && IsWindowVisible(win) != 0 {
-                SetWindowPos(
-                    win,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-        }
-    }
+
+    /// 겹치는 순서대로
+    pub fn windows(&self) -> [HWND; 2] { [self.shade, self.host] }
+
     pub unsafe fn hide(&mut self) {
-        for win in [self.shade, self.host] {
-            if !win.is_null() {
-                ShowWindow(win, SW_HIDE);
-            }
+        for win in self.windows() {
+            if !win.is_null() { ShowWindow(win, SW_HIDE); }
         }
         self.last = None;
     }
-    #[cfg(windows)]
+}
+
+#[cfg(windows)]
+impl Presenter {
+    /// 켠 효과에 필요한 창을 만든다. 실패하면 false
+    unsafe fn create(&mut self, a: &App) -> bool {
+        if self.spot && self.shade.is_null() {
+            self.shade = shade_window(a.overlay);
+            if self.shade.is_null() { return false; }
+        }
+        if !self.zoomed() || self.lens.is_some() { return true; }
+        // 확대한 그림은 판서와 같은 일반 레이어 창에 그린다. 그래야 화면 공유에도 나온다
+        if self.host.is_null() { self.host = picture(a.overlay); }
+        if self.host.is_null() { return false; }
+        // 효과끼리는 함께 켜지지 않으므로 그림자 창은 뺄 필요가 없다
+        self.lens = lens::Lens::new(&[self.host, a.toolbar, a.flyout, a.toast, a.lesson.hud], a.monitors[a.mon_idx]);
+        self.lens.is_some()
+    }
+
     unsafe fn frame(&mut self, a: &App) -> bool {
         let m = a.monitors[a.mon_idx];
-        let mut p: POINT = std::mem::zeroed();
-        if GetCursorPos(&mut p) == 0 || PtInRect(&m, p) == 0 {
-            if self.last.is_some() {
-                self.hide();
-            }
+        let Some(POINT { x, y }) = smoke::cursor(a).filter(|&p| PtInRect(&m, p) != 0) else {
+            if self.last.is_some() { self.hide(); }
             return true;
-        }
-        let (x, y) = (p.x, p.y);
+        };
         let r = (140 + self.radius * 20) * GetDpiForWindow(a.toolbar).max(96) as i32 / 96;
-        let key = (x, y, r);
-        let first = self.last.is_none();
-        let changed = self.last != Some(key);
-        let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
-        if self.spot && changed {
-            let (w, h) = (m.right - m.left, m.bottom - m.top);
-            let (cx, cy) = (x - m.left, y - m.top);
-            let mask = CreateRectRgn(0, 0, w, h);
-            let hole = CreateEllipticRgn(cx - r, cy - r, cx + r, cy + r);
-            let ok = CombineRgn(mask, mask, hole, RGN_DIFF) != 0;
-            DeleteObject(hole);
-            if !ok {
-                DeleteObject(mask);
-                return false;
-            }
-            if !region(self.shade, mask) {
-                return false;
-            }
-            if first {
-                SetWindowPos(self.shade, null_mut(), m.left, m.top, w, h, flags);
-            }
+        // 판서 화면이 바뀌었으면 그 화면을 다시 읽는다
+        if self.lens.as_ref().is_some_and(|l| !same_rect(&l.area, &m)) {
+            self.lens = None;
+            if !self.create(a) { return false; }
         }
-        if self.zoom != Zoom::Off {
-            let (l, t, bx, by) = if self.zoom == Zoom::Lens {
-                (
-                    (x - r).max(m.left),
-                    (y - r).max(m.top),
-                    (x + r).min(m.right),
-                    (y + r).min(m.bottom),
-                )
+        let first = self.last.is_none();
+        let changed = self.last != Some((x, y, r));
+        if self.spot && changed && !cut_hole(self.shade, m, (x - m.left, y - m.top), r) { return false; }
+        if self.spot && first {
+            SetWindowPos(self.shade, null_mut(), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        }
+        if self.zoomed() {
+            let circle = self.zoom == Zoom::Lens;
+            let win = if circle {
+                RECT { left: (x - r).max(m.left), top: (y - r).max(m.top), right: (x + r).min(m.right), bottom: (y + r).min(m.bottom) }
             } else {
-                (m.left, m.top, m.right, m.bottom)
+                m
             };
-            let (w, h) = (bx - l, by - t);
             let z = self.factor();
-            if first {
-                let mut matrix = MAGTRANSFORM {
-                    v: [z, 0., 0., 0., z, 0., 0., 0., 1.],
-                };
-                if MagSetWindowTransform(self.mag, &mut matrix) == 0 {
-                    return false;
-                }
-                SetWindowRgn(self.host, null_mut(), 0);
-            }
-            if changed {
-                if self.zoom == Zoom::Lens
-                    && !region(
-                        self.host,
-                        CreateEllipticRgn(x - l - r, y - t - r, x - l + r, y - t + r),
-                    )
-                {
-                    return false;
-                }
-                SetWindowPos(self.host, null_mut(), l, t, w, h, flags);
-                SetWindowPos(self.mag, null_mut(), 0, 0, w, h, flags);
-            }
-            let (left, right) = source(l, bx, x, z);
-            let (top, bottom) = source(t, by, y, z);
-            if MagSetWindowSource(
-                self.mag,
-                RECT {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                },
-            ) == 0
+            let (left, right) = source(win.left, win.right, x, z);
+            let (top, bottom) = source(win.top, win.bottom, y, z);
+            // 돋보기는 화면 끝에서 창이 잘려도 읽는 크기를 그대로 둔다.
+            let (cw, ch) = if circle {
+                let n = (2. * r as f32 / z).ceil() as i32 + 1;
+                (n.min(m.right - m.left), n.min(m.bottom - m.top))
+            } else {
+                (right - left, bottom - top)
+            };
+            let from = POINT { x: left.min(m.right - cw).max(m.left), y: top.min(m.bottom - ch).max(m.top) };
+            let Some(lens) = self.lens.as_mut() else { return false };
+            let Some(fresh) = lens.grab(RECT { left: from.x, top: from.y, right: from.x + cw, bottom: from.y + ch }) else { return false };
+            if (fresh || changed)
+                && !lens.show(self.host, win, z, (left - from.x, top - from.y), circle.then_some((x - win.left, y - win.top, r)))
             {
                 return false;
             }
-            InvalidateRect(self.mag, null(), 1);
+            if first { ShowWindow(self.host, SW_SHOWNOACTIVATE); }
         }
-        self.last = Some(key);
-
+        self.last = Some((x, y, r));
         true
     }
-    #[cfg(windows)]
+
+    /// 확대하지 않는 동안, 그리고 모니터 배치가 바뀐 순간. 확대가 켜져 있으면 다음 장면에서 다시 준비한다
+    pub unsafe fn rest(&mut self) { if let Some(lens) = &mut self.lens { lens.rest(); } }
+
     pub unsafe fn destroy(&mut self) {
-        if !self.host.is_null() {
-            DestroyWindow(self.host);
-            MagUninitialize();
-        }
-        if !self.shade.is_null() {
-            DestroyWindow(self.shade);
+        for win in self.windows() {
+            if !win.is_null() { DestroyWindow(win); }
         }
         *self = Self::default();
     }
 }
 
+/// 화면을 반투명한 검정으로 덮는 창. 밝게 남길 원은 `cut_hole`로 뚫는다.
+#[cfg(windows)]
+unsafe fn shade_window(owner: HWND) -> HWND {
+    let (class, instance) = (wide("InkboardShade"), GetModuleHandleW(null()));
+    let mut wc: WNDCLASSW = std::mem::zeroed();
+    wc.hInstance = instance;
+    wc.lpfnWndProc = Some(DefWindowProcW);
+    wc.lpszClassName = class.as_ptr();
+    wc.hbrBackground = GetStockObject(BLACK_BRUSH) as _;
+    RegisterClassW(&wc);
+    let win = CreateWindowExW(
+        LAYER | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1,
+        owner, null_mut(), instance, null(),
+    );
+    SetLayeredWindowAttributes(win, 0, 166, LWA_ALPHA);
+    win
+}
+
+#[cfg(windows)]
+unsafe fn cut_hole(win: HWND, m: RECT, (cx, cy): (i32, i32), r: i32) -> bool {
+    let area = CreateRectRgn(0, 0, m.right - m.left, m.bottom - m.top);
+    let hole = CreateEllipticRgn(cx - r, cy - r, cx + r, cy + r);
+    let ok = CombineRgn(area, area, hole, RGN_DIFF) != 0 && SetWindowRgn(win, area, 1) != 0;
+    DeleteObject(hole);
+    if !ok { DeleteObject(area); } // 성공하면 창이 갖는다
+    ok
+}
+
 /// macOS: 스포트라이트는 구멍 뚫린 반투명 레이어, 확대는 ScreenCaptureKit 화면을 잘라 늘린 창
 #[cfg(target_os = "macos")]
 impl Presenter {
-    unsafe fn popup() -> HWND {
-        CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-            wide("InkboardPresentation").as_ptr(), null(), WS_POPUP, 0, 0, 1, 1,
-            null_mut(), null_mut(), GetModuleHandleW(null()), null(),
-        )
-    }
     unsafe fn create(&mut self, a: &App) -> bool {
-        if self.shade.is_null() { self.shade = Self::popup(); }
-        if self.shade.is_null() { return false; }
-        if self.zoom == Zoom::Off || !self.host.is_null() { return true; }
-        self.host = Self::popup();
-        let m = a.monitors[a.mon_idx];
-        if self.host.is_null() || !zoom_start(m, &[a.overlay]) {
-            if !self.host.is_null() { DestroyWindow(self.host); }
-            self.host = null_mut();
-            return false;
+        if self.spot && self.shade.is_null() {
+            self.shade = picture(a.overlay);
+            if self.shade.is_null() { return false; }
         }
-        true
+        if !self.zoomed() { return true; }
+        if self.host.is_null() { self.host = picture(a.overlay); }
+        !self.host.is_null() && zoom_start(a.monitors[a.mon_idx], &[a.overlay])
     }
+
     unsafe fn frame(&mut self, a: &App) -> bool {
+        if self.zoomed() && zoom_failed() { return false; }
         let m = a.monitors[a.mon_idx];
-        let mut p: POINT = std::mem::zeroed();
-        if GetCursorPos(&mut p) == 0 || PtInRect(&m, p) == 0 {
+        let Some(POINT { x, y }) = smoke::cursor(a).filter(|&p| PtInRect(&m, p) != 0) else {
             if self.last.is_some() { self.hide(); }
             return true;
-        }
-        let (x, y) = (p.x, p.y);
+        };
         let r = (140 + self.radius * 20) * GetDpiForWindow(a.toolbar).max(96) as i32 / 96;
         let key = (x, y, r);
         if self.spot && self.last != Some(key) {
@@ -365,36 +226,37 @@ impl Presenter {
             let Some(mut pix) = Pixmap::new(w as u32, h as u32) else { return false };
             pix.fill(Color::from_rgba8(0, 0, 0, 166));
             if let Some(c) = PathBuilder::from_circle((x - m.left) as f32, (y - m.top) as f32, r as f32) {
-                let mut paint = Paint::default();
-                paint.anti_alias = true;
-                paint.blend_mode = tiny_skia::BlendMode::Clear;
+                let paint = Paint { anti_alias: true, blend_mode: tiny_skia::BlendMode::Clear, ..Default::default() };
                 pix.fill_path(&c, &paint, FillRule::Winding, Transform::identity(), None);
             }
             upload(self.shade, &pix, Some(POINT { x: m.left, y: m.top }));
             if self.last.is_none() { ShowWindow(self.shade, SW_SHOWNOACTIVATE); }
         }
         if self.zoom != Zoom::Off && !self.host.is_null() {
+            if self.last.is_none() { zoom_refresh(); }
             let z = self.factor();
-            let (win, src) = if self.zoom == Zoom::Lens {
-                // 원은 항상 커서 중심, 보여 줄 부분은 모니터 안으로 밀어 넣는다
-                let half = (r as f32 / z).round() as i32;
-                let sx = (x - half).clamp(m.left, (m.right - 2 * half).max(m.left));
-                let sy = (y - half).clamp(m.top, (m.bottom - 2 * half).max(m.top));
-                (RECT { left: x - r, top: y - r, right: x + r, bottom: y + r },
-                 RECT { left: sx, top: sy, right: sx + 2 * half, bottom: sy + 2 * half })
+            let circle = self.zoom == Zoom::Lens;
+            let win = if circle {
+                RECT { left: (x - r).max(m.left), top: (y - r).max(m.top), right: (x + r).min(m.right), bottom: (y + r).min(m.bottom) }
             } else {
-                let (left, right) = source(m.left, m.right, x, z);
-                let (top, bottom) = source(m.top, m.bottom, y, z);
-                (m, RECT { left, top, right, bottom })
+                m
             };
-            if let Some(img) = zoom_crop(src, m) {
-                show_scaled(self.host, img, win, self.zoom == Zoom::Lens);
-                if IsWindowVisible(self.host) == 0 { ShowWindow(self.host, SW_SHOWNOACTIVATE); }
+            if let Some((img, frame)) = zoom_crop(win, m, POINT { x, y }, z) {
+                if img.is_some() || self.last != Some(key) {
+                    show_scaled(self.host, img, frame, win, circle.then_some((x - win.left, y - win.top, r)));
+                }
+                if IsWindowVisible(self.host) == 0 {
+                    ShowWindow(self.host, SW_SHOWNOACTIVATE);
+                    keep_top(a); // 같은 높이의 녹화 알림과 시계를 가리지 않게
+                }
             }
         }
         self.last = Some(key);
         true
     }
+    /// 화면 받기는 확대하는 동안에만 한다. 판서 화면이 바뀌어도 다음에 켤 때 그 화면으로 시작한다
+    unsafe fn rest(&mut self) { zoom_stop(); }
+
     pub unsafe fn destroy(&mut self) {
         zoom_stop();
         for w in [self.host, self.shade] { if !w.is_null() { DestroyWindow(w); } }
@@ -402,6 +264,7 @@ impl Presenter {
     }
 }
 
+/// 효과를 바꾸거나(`id`는 단축키 번호) 커서를 따라 다시 그린다(`id`가 0)
 pub unsafe fn command(a: &mut App, id: i32) {
     let was_zoomed = a.fx.zoomed();
     let mut fx = std::mem::take(&mut a.fx);
@@ -409,46 +272,31 @@ pub unsafe fn command(a: &mut App, id: i32) {
         fx.change(id);
         fx.hide();
         KillTimer(a.toolbar, TIMER);
+        if was_zoomed && !fx.zoomed() { fx.rest(); }
     }
-    let enabled = fx.spot || fx.zoom != Zoom::Off;
     let first = fx.last.is_none();
-    let ok = !enabled
-        || ((id == 0 || (fx.create(a) && SetTimer(a.toolbar, TIMER, 16, None) != 0))
-            && fx.frame(a));
+    let start = id != 0;
+    let ok = !fx.enabled() || ((!start || (fx.create(a) && SetTimer(a.toolbar, TIMER, 16, None) != 0)) && fx.frame(a));
     if !ok {
         KillTimer(a.toolbar, TIMER);
         fx.destroy();
-        MessageBoxW(
-            a.toolbar,
-            wide(if cfg!(target_os = "macos") {
-                "화면 효과를 시작할 수 없습니다.\n확대 기능은 화면 기록 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹화에서 Inkboard를 켜고 다시 시도하세요."
-            } else {
-                "화면 효과를 시작할 수 없습니다. Windows 확대 기능과 디스플레이를 확인하세요."
-            })
-                .as_ptr(),
-            wide("Inkboard").as_ptr(),
-            MB_ICONWARNING,
-        );
     }
     if was_zoomed != fx.zoomed() {
         for (key, vk) in [(101, VK_SUBTRACT), (102, VK_ADD)] {
-            if fx.zoomed() {
-                RegisterHotKey(a.toolbar, key, 0, vk as u32);
-            } else {
-                UnregisterHotKey(a.toolbar, key);
-            }
+            if fx.zoomed() { RegisterHotKey(a.toolbar, key, 0, vk as u32); } else { UnregisterHotKey(a.toolbar, key); }
         }
     }
     a.fx = fx;
-    if first && a.fx.last.is_some() {
-        if tray::toolbar_hidden() {
-            a.fx.raise();
+    if first && a.fx.last.is_some() { keep_top(a); }
+    if !ok {
+        a.refresh_toolbar();
+        warn(a.toolbar, if cfg!(target_os = "macos") {
+            "화면 효과를 시작할 수 없습니다.\n확대 기능은 화면 기록 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹화에서 Inkboard를 켜고 다시 시도하세요."
         } else {
-            tray::keep_top(a);
-        }
-    }
-    if id != 0 && matches!(a.fly, Some(Fly::More | Fly::Pointers)) {
-        render_flyout();
+            "화면 효과를 시작할 수 없습니다. 디스플레이 연결과 그래픽 드라이버를 확인하세요."
+        });
+    } else if start && matches!(a.fly, Some(Fly::More | Fly::Pointers)) {
+        render_flyout(a);
     }
 }
 

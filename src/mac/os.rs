@@ -109,7 +109,7 @@ const KEYS: &[(u16, u16)] = &[
     (0x78, 101), (0x79, 109), (0x7A, 103), (0x7B, 111), (0x7C, 105), (0x7D, 107), (0x7E, 113), (0x7F, 106),
     (0x80, 64), (0x81, 79), (0x82, 80), (0x83, 90),
     (0x25, 123), (0x27, 124), (0x28, 125), (0x26, 126), (0x24, 115), (0x23, 119), (0x21, 116), (0x22, 121), (0x2E, 117),
-    (0x6D, 78), (0x6B, 69), (0x6A, 67), (0x6F, 75), (0x6E, 65),
+    (0x6D, 78), (0x6B, 69), (0x6A, 67), (0x6F, 75), (0x6E, 65), (VK_RETURN, 76),
     (0x60, 82), (0x61, 83), (0x62, 84), (0x63, 85), (0x64, 86), (0x65, 87), (0x66, 88), (0x67, 89), (0x68, 91), (0x69, 92),
 ];
 pub fn vk_from_mac(code: u16) -> u16 { KEYS.iter().find(|k| k.1 == code).map_or(0, |k| k.0) }
@@ -125,7 +125,7 @@ fn down(vk: u16) -> bool {
             VK_SHIFT | 0xA0 | 0xA1 => flags & (1 << 17) != 0,
             VK_CONTROL | 0xA2 | 0xA3 => flags & (1 << 18) != 0,
             VK_MENU | 0xA4 | 0xA5 => flags & (1 << 19) != 0,
-            _ => mac_from_vk(vk).map_or(false, |k| CGEventSourceKeyState(0, k)),
+            _ => mac_from_vk(vk).is_some_and(|k| CGEventSourceKeyState(0, k)),
         }
     }
 }
@@ -208,12 +208,12 @@ pub unsafe fn GetLocalTime(t: *mut SYSTEMTIME) {
 }
 static mut LAST_ERROR: u32 = 0;
 pub unsafe fn GetLastError() -> u32 { LAST_ERROR }
-/// 한 번만 실행: 설정 폴더의 잠금 파일
+/// 한 번만 실행: 설정 폴더의 잠금 파일. 따로 실행하는 PDF 뷰어가 잠금을 물려받지 않게 한다
 pub unsafe fn CreateMutexW(_: *const c_void, _: BOOL, _: PCWSTR) -> HANDLE {
     let dir = app_data().join("Inkboard");
     let _ = std::fs::create_dir_all(&dir);
     let path = std::ffi::CString::new(dir.join(".lock").to_string_lossy().as_bytes()).unwrap_or_default();
-    let fd = libc::open(path.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600);
+    let fd = libc::open(path.as_ptr(), libc::O_CREAT | libc::O_RDWR | libc::O_CLOEXEC, 0o600);
     LAST_ERROR = if fd >= 0 && libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) == 0 { 0 } else { ERROR_ALREADY_EXISTS };
     fd as isize as HANDLE
 }
@@ -230,18 +230,22 @@ pub fn init_env() {
 pub fn open_path(p: &Path) { let _ = std::process::Command::new("open").arg(p).spawn(); }
 
 pub unsafe fn MessageBoxW(_: HWND, text: PCWSTR, caption: PCWSTR, flags: u32) -> i32 {
-    alert(&from_wide(caption), &from_wide(text), flags & MB_ICONWARNING != 0);
-    1
+    let ask = flags & MB_YESNO != 0;
+    let pressed = alert(&from_wide(caption), &from_wide(text), flags & MB_ICONWARNING != 0, if ask { &["아니요", "예"] } else { &["확인"] });
+    if !ask { 1 } else if pressed == 1 { IDYES } else { IDNO }
 }
-pub unsafe fn alert(title: &str, text: &str, warn: bool) {
+/// 누른 버튼의 번호를 돌려준다. Enter를 누르면 첫 버튼이다.
+pub unsafe fn alert(title: &str, text: &str, warn: bool, buttons: &[&str]) -> isize {
     with_modal(|| {
         let a: *mut AnyObject = msg_send![class!(NSAlert), new];
         let _: () = msg_send![a, setMessageText: ns_str(title)];
         let _: () = msg_send![a, setInformativeText: ns_str(text)];
         let _: () = msg_send![a, setAlertStyle: if warn { 0usize } else { 1usize }];
+        for b in buttons { let _: *mut AnyObject = msg_send![a, addButtonWithTitle: ns_str(b)]; }
         crate::mac::activate_app();
-        let _: isize = msg_send![a, runModal];
-    });
+        let pressed: isize = msg_send![a, runModal];
+        pressed - 1000 // NSAlertFirstButtonReturn
+    })
 }
 
 /// AppleScript 대화상자 (색·폴더·파일 고르기). 취소하면 None
@@ -251,20 +255,21 @@ pub fn osascript(script: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 fn quote(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
-pub fn choose_color(c: [u8; 3]) -> Option<[u8; 3]> {
+pub fn choose_color(_: HWND, c: [u8; 3]) -> Option<[u8; 3]> {
     let s = osascript(&format!("choose color default color {{{}, {}, {}}}", c[0] as u32 * 257, c[1] as u32 * 257, c[2] as u32 * 257))?;
     let v: Vec<u32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
     (v.len() == 3).then(|| [(v[0] / 257) as u8, (v[1] / 257) as u8, (v[2] / 257) as u8])
 }
-pub fn choose_folder(prompt: &str, start: &Path) -> Option<String> {
+pub fn choose_folder(_: HWND, start: &Path) -> Option<String> {
     let _ = std::fs::create_dir_all(start);
-    osascript(&format!("POSIX path of (choose folder with prompt \"{}\" default location (POSIX file \"{}\"))", quote(prompt), quote(&start.to_string_lossy())))
+    osascript(&format!("POSIX path of (choose folder with prompt \"{}\" default location (POSIX file \"{}\"))", quote("캡처 저장 폴더 선택"), quote(&start.to_string_lossy())))
         .map(|s| s.trim_end_matches('/').to_string())
 }
-pub fn choose_pdf(prompt: &str) -> Option<String> {
-    osascript(&format!("POSIX path of (choose file with prompt \"{}\" of type {{\"com.adobe.pdf\"}})", quote(prompt)))
+pub fn choose_pdf(_: HWND) -> Option<String> {
+    osascript("POSIX path of (choose file with prompt \"판서할 PDF를 고르세요\" of type {\"com.adobe.pdf\"})")
 }
-pub fn choose_from(prompt: &str, items: &[String]) -> Option<String> {
+pub fn choose_font(_: HWND, _current: &str) -> Option<String> { choose_from("판서 글꼴을 고르세요", &font_families()) }
+fn choose_from(prompt: &str, items: &[String]) -> Option<String> {
     let list: Vec<String> = items.iter().map(|s| format!("\"{}\"", quote(s))).collect();
     let r = osascript(&format!("choose from list {{{}}} with prompt \"{}\"", list.join(", "), quote(prompt)))?;
     (r != "false").then_some(r)
@@ -311,33 +316,40 @@ pub fn capture_screen(r: RECT) -> Option<Vec<u8>> {
 
 #[link(name = "CoreText", kind = "framework")]
 extern "C" {
-    fn CTFontManagerRegisterGraphicsFont(font: *mut c_void, err: *mut *mut c_void) -> bool;
+    fn CTFontManagerCreateFontDescriptorFromData(data: *mut AnyObject) -> *mut c_void;
+    fn CTFontCreateWithFontDescriptor(d: *mut c_void, size: f64, m: *const c_void) -> *mut AnyObject;
     fn CTFontCreateWithName(name: *mut AnyObject, size: f64, m: *const c_void) -> *mut c_void;
     fn CTFontCopyAttribute(font: *mut c_void, attr: *const c_void) -> *mut AnyObject;
     fn CTFontCopyFamilyName(font: *mut c_void) -> *mut AnyObject;
     static kCTFontURLAttribute: *const c_void;
 }
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: Option<extern "C" fn(*mut c_void, *const c_void, usize)>) -> *mut c_void;
-    fn CGFontCreateWithDataProvider(p: *mut c_void) -> *mut c_void;
-}
-/// 내장 글꼴을 이 프로세스에 등록 (입력 상자에서 쓰도록)
+/// 내장 글꼴
+static mut BUILT_IN: *mut c_void = null_mut();
+
+/// 내장 글꼴을 입력 상자에서 쓸 수 있게 읽어 둔다
 pub unsafe fn AddFontMemResourceEx(p: *const c_void, len: u32, _: *const c_void, n: *mut u32) -> HANDLE {
-    let prov = CGDataProviderCreateWithData(null_mut(), p, len as usize, None);
-    let f = CGFontCreateWithDataProvider(prov);
-    let ok = !f.is_null() && CTFontManagerRegisterGraphicsFont(f, null_mut());
-    if !n.is_null() { *n = ok as u32; }
+    let data: *mut AnyObject = msg_send![class!(NSData), dataWithBytes: p, length: len as usize];
+    BUILT_IN = CTFontManagerCreateFontDescriptorFromData(data);
+    if !n.is_null() { *n = !BUILT_IN.is_null() as u32; }
     1 as HANDLE
+}
+/// 내장 글꼴이면 그 `NSFont`. 다른 글꼴이면 null
+pub unsafe fn built_in_font(face: &str, size: f64) -> *mut AnyObject {
+    if face != crate::text::DEFAULT_FACE || BUILT_IN.is_null() { return null_mut(); }
+    let f = CTFontCreateWithFontDescriptor(BUILT_IN, size, std::ptr::null());
+    if f.is_null() { f } else { msg_send![f, autorelease] }
 }
 /// 글꼴 이름 → (파일, 컬렉션 번호). 번호는 알 수 없어 0 (TTC는 첫 글꼴)
 pub fn font_file(face: &str) -> Option<(PathBuf, u32)> {
     unsafe {
         let f = CTFontCreateWithName(ns_str(face), 12.0, std::ptr::null());
         if f.is_null() { return None; }
-        let fam = from_ns(CTFontCopyFamilyName(f));
+        // Create와 Copy로 받은 것은 우리가 놓아준다
+        let own = |o: *mut AnyObject| -> *mut AnyObject { if o.is_null() { o } else { msg_send![o, autorelease] } };
+        own(f as _);
+        let fam = from_ns(own(CTFontCopyFamilyName(f)));
         if !fam.eq_ignore_ascii_case(face) && !face.to_lowercase().starts_with(&fam.to_lowercase()) { return None; }
-        let url = CTFontCopyAttribute(f, kCTFontURLAttribute);
+        let url = own(CTFontCopyAttribute(f, kCTFontURLAttribute));
         if url.is_null() { return None; }
         let p: *mut AnyObject = msg_send![url, path];
         let path = PathBuf::from(from_ns(p));
@@ -355,7 +367,9 @@ pub fn font_families() -> Vec<String> {
 
 // ───────────── 메뉴 막대 아이콘 ─────────────
 
-static mut MENU_ITEMS: Option<fn() -> Vec<(String, isize)>> = None;
+/// 메뉴에 보일 (이름, 번호). 이름이 비면 가름줄
+type MenuItems = fn() -> Vec<(String, isize)>;
+static mut MENU_ITEMS: Option<MenuItems> = None;
 static mut MENU_ACTION: Option<fn(isize)> = None;
 static mut STATUS: *mut AnyObject = null_mut();
 

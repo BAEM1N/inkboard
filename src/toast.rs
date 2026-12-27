@@ -4,15 +4,15 @@ use crate::*;
 
 const PAD: f32 = 12.0;
 
-/// 캡처 이미지(BGRA, 불투명)로 썸네일 카드 생성
-pub fn make_card(bgra: &[u8], w: i32, h: i32, s: f32) -> Option<Pixmap> {
-    let src = Pixmap::from_vec(bgra.to_vec(), tiny_skia::IntSize::from_wh(w as u32, h as u32)?)?;
-    let tw = 280.0 * s;
-    let k = tw / w as f32;
-    let th = h as f32 * k;
+/// 캡처한 그림으로 썸네일 카드를 만든다. 길쭉한 그림도 정해진 크기 안에 맞춘다.
+pub fn make_card(shot: &Pixmap, s: f32) -> Option<Surface> {
+    let (w, h) = (shot.width() as f32, shot.height() as f32);
+    let k = (280.0 * s / w).min(210.0 * s / h);
+    let (iw, ih) = (w * k, h * k);
+    // 아주 가늘어도 표시와 클릭할 자리는 남긴다
+    let (tw, th) = (iw.max(64.0 * s), ih.max(40.0 * s));
     let pad = PAD * s;
-    let (cw, ch) = (tw + pad * 2.0, th + pad * 2.0);
-    let mut card = Pixmap::new(cw.ceil() as u32, ch.ceil() as u32)?;
+    let mut card = Pixmap::new((tw + pad * 2.0).ceil() as u32, (th + pad * 2.0).ceil() as u32)?;
     let mut pm = card.as_mut();
     // 그림자 + 패널
     for i in 1..=8 {
@@ -21,14 +21,12 @@ pub fn make_card(bgra: &[u8], w: i32, h: i32, s: f32) -> Option<Pixmap> {
     }
     fill(&mut pm, rrect(pad - 4.0 * s, pad - 4.0 * s, tw + 8.0 * s, th + 8.0 * s, 12.0 * s), col(28, 30, 35, 250));
     // 이미지 (둥근 모서리)
-    if let Some(path) = rrect(pad, pad, tw, th, 8.0 * s) {
-        let pat = tiny_skia::Pattern::new(
-            src.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Bicubic, 1.0,
-            Transform::from_scale(k, k).post_translate(pad, pad),
-        );
-        let mut paint = Paint::default();
-        paint.anti_alias = true;
-        paint.shader = pat;
+    let (x, y) = (pad + (tw - iw) / 2.0, pad + (th - ih) / 2.0);
+    if let Some(path) = rrect(x, y, iw, ih, (8.0 * s).min(iw / 2.0).min(ih / 2.0)) {
+        let paint = paint::shaded(tiny_skia::Pattern::new(
+            shot.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Bicubic, 1.0,
+            Transform::from_scale(k, k).post_translate(x, y),
+        ));
         pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
     outline(&mut pm, rrect(pad, pad, tw, th, 8.0 * s), col(255, 255, 255, 40), 1.0);
@@ -36,23 +34,22 @@ pub fn make_card(bgra: &[u8], w: i32, h: i32, s: f32) -> Option<Pixmap> {
     let (bx, by) = (pad + tw - 14.0 * s, pad + 14.0 * s);
     fill(&mut pm, PathBuilder::from_circle(bx, by, 11.0 * s), col(0x2f, 0xa8, 0x4f, 255));
     icon(&mut pm, lucide("check"), &hex(255, 255, 255), bx, by, 14.0 * s);
-    Some(card)
+    Surface::of(&card)
 }
 
-pub unsafe fn show(a: &mut App, card: Pixmap, path: std::path::PathBuf) {
+pub unsafe fn show(a: &mut App, card: Surface, path: std::path::PathBuf) {
     let mon = a.monitors[a.mon_idx];
     // 작업 표시줄을 피해 작업 영역 기준으로
     let hm = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST);
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     let work = if GetMonitorInfoW(hm, &mut mi) != 0 { mi.rcWork } else { mon };
-    let pos = POINT { x: work.right - card.width() as i32 - 12, y: work.bottom - card.height() as i32 - 12 };
+    card.show(a.toast, Some(POINT { x: work.right - card.w - 12, y: work.bottom - card.h - 12 }), 255, None);
+    a.toast_card = Some(card);
     a.toast_path = Some(path);
     a.toast_alpha = 255;
-    upload_alpha(a.toast, &card, Some(pos), 255);
-    a.toast_pix = Some(card);
     ShowWindow(a.toast, SW_SHOWNOACTIVATE);
-    SetWindowPos(a.toast, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    raise(a.toast);
     KillTimer(a.toast, 2);
     SetTimer(a.toast, 1, 3000, None);
 }
@@ -61,7 +58,7 @@ pub unsafe fn hide(a: &mut App) {
     KillTimer(a.toast, 1);
     KillTimer(a.toast, 2);
     ShowWindow(a.toast, SW_HIDE);
-    a.toast_pix = None;
+    a.toast_card = None;
 }
 
 pub unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -79,20 +76,30 @@ pub unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                 a.toast_alpha = a.toast_alpha.saturating_sub(24);
                 if a.toast_alpha == 0 {
                     hide(a);
-                } else if let Some(p) = &a.toast_pix {
-                    upload_alpha(hwnd, p, None, a.toast_alpha);
+                } else if let Some(card) = &a.toast_card {
+                    card.show(hwnd, None, a.toast_alpha, None);
                 }
             }
             0
         }
         WM_LBUTTONDOWN => {
             // 클릭하면 캡처 이미지 열기
-            if let Some(p) = a.toast_path.clone() {
-                open_path(&p);
-            }
+            if let Some(p) = a.toast_path.take() { open_path(&p); }
             hide(a);
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn card_size_is_bounded() {
+        for (w, h) in [(2560, 1440), (2, 1400), (1400, 2), (30, 20)] {
+            let card = make_card(&Pixmap::new(w, h).unwrap(), 2.0).unwrap();
+            assert!((64..=610).contains(&card.w) && (64..=470).contains(&card.h), "{w}x{h} → {}x{}", card.w, card.h);
+        }
     }
 }

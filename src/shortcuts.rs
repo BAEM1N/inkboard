@@ -1,4 +1,4 @@
-//! One shortcut per action, stored in the native hotkey control's WORD format.
+//! 단축키 설정. 동작마다 하나씩, Windows 단축키 입력칸이 쓰는 형식(키 + 수정 키 비트)으로 저장한다.
 use crate::*;
 #[cfg(windows)]
 use windows_sys::Win32::UI::Controls::{
@@ -6,18 +6,16 @@ use windows_sys::Win32::UI::Controls::{
     INITCOMMONCONTROLSEX,
 };
 
+const FILE: &str = "shortcuts.txt";
 type Bindings = [u16; HOTKEYS.len()];
 pub struct Keys {
     values: Bindings,
-    failed: [bool; HOTKEYS.len()],
+    pub failed: [bool; HOTKEYS.len()],
     editor: HWND,
     font: HFONT,
 }
 fn defaults() -> Bindings {
     HOTKEYS.map(|(_, vk, _)| vk | 0x700)
-}
-fn path() -> std::path::PathBuf {
-    config_path().with_file_name("shortcuts.txt")
 }
 fn decode(s: &str) -> Bindings {
     let mut v = defaults();
@@ -44,7 +42,7 @@ impl Keys {
     }
     pub fn load() -> Self {
         Self {
-            values: decode(&std::fs::read_to_string(path()).unwrap_or_default()),
+            values: decode(&config::read(FILE).unwrap_or_default()),
             failed: [false; HOTKEYS.len()],
             editor: null_mut(),
             font: null_mut(),
@@ -62,8 +60,8 @@ fn valid(k: u16) -> bool {
 }
 fn modifiers(k: u16) -> u32 {
     let flags = (k >> 8) as u32;
-    let m = (flags & 1) * MOD_SHIFT | (flags & 2) / 2 * MOD_CONTROL | (flags & 4) / 4 * MOD_ALT;
-    if cfg!(target_os = "macos") { m | (flags & 8) / 8 * MOD_WIN } else { m }
+    let m = ((flags & 1) * MOD_SHIFT) | ((flags & 2) / 2 * MOD_CONTROL) | ((flags & 4) / 4 * MOD_ALT);
+    if cfg!(target_os = "macos") { m | ((flags & 8) / 8 * MOD_WIN) } else { m }
 }
 pub(crate) fn name(i: usize) -> &'static str {
     HOTKEYS[i].2
@@ -76,14 +74,6 @@ unsafe fn bind(hwnd: HWND, i: usize, key: u16) -> bool {
             modifiers(key) | MOD_NOREPEAT,
             (key & 255) as u32,
         ) != 0
-}
-unsafe fn warn(h: HWND, msg: &str) {
-    MessageBoxW(
-        h,
-        wide(msg).as_ptr(),
-        wide("Inkboard 단축키").as_ptr(),
-        MB_ICONWARNING,
-    );
 }
 pub unsafe fn register(a: &mut App) {
     let mut failed = Vec::new();
@@ -140,11 +130,7 @@ unsafe fn apply(h: HWND) {
         UnregisterHotKey(app().toolbar, HOTKEYS[i].0);
     }
     values[i] = k;
-    let p = path();
-    if std::fs::create_dir_all(p.parent().unwrap())
-        .and_then(|_| std::fs::write(p, encode(&values)))
-        .is_err()
-    {
+    if !config::save(FILE, encode(&values)) {
         warn(h, "단축키 설정 파일을 저장하지 못했습니다.");
         return;
     }
@@ -175,6 +161,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             a.keys.editor = null_mut();
             DeleteObject(a.keys.font);
             a.keys.font = null_mut();
+            give_back_keys();
             register(a);
             0
         }
@@ -223,7 +210,7 @@ mod editor {
     unsafe fn warn(msg: &str) {
         let w = ed().map(|e| e.win);
         if let Some(w) = w { let _: () = msg_send![w, setLevel: 0isize]; }
-        alert("Inkboard 단축키", msg, true);
+        alert("Inkboard 단축키", msg, true, &["확인"]);
         if let Some(w) = w { let _: () = msg_send![w, setLevel: LEVEL]; }
     }
     unsafe fn row_text(i: usize) -> String {
@@ -254,8 +241,7 @@ mod editor {
         }
         if k != 0 { UnregisterHotKey(app().toolbar, HOTKEYS[i].0); }
         values[i] = k;
-        let p = path();
-        if std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(p, encode(&values))).is_err() {
+        if !config::save(FILE, encode(&values)) {
             warn("단축키 설정 파일을 저장하지 못했습니다.");
             return;
         }
@@ -367,11 +353,8 @@ mod editor {
         }
         let ctl = controller();
         // 판서 모니터 가운데
-        let m = a.monitors[a.mon_idx];
-        let s = scale();
-        let c = ns_rect(m);
+        let c = ns_rect(a.monitors[a.mon_idx]);
         let at = NSRect::new(NSPoint::new(c.origin.x + (c.size.width - W) / 2.0, c.origin.y + (c.size.height - H) / 2.0), NSSize::new(W, H));
-        let _ = s;
         let win: *mut AnyObject = msg_send![class!(NSWindow), alloc];
         let win: *mut AnyObject = msg_send![win, initWithContentRect: at, styleMask: 3usize, backing: 2usize, defer: false];
         let _: () = msg_send![win, setTitle: ns_str("Inkboard · 단축키 설정")];
@@ -600,6 +583,7 @@ pub unsafe fn open(a: &mut App) {
     ] {
         control(button.as_ptr(), id, title, WS_TABSTOP, x, y, 112, 36);
     }
+    take_keys();
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);
     SetFocus(field);
@@ -631,7 +615,4 @@ mod tests {
             assert!(valid(defaults()[i]));
         }
     }
-}
-
-impl Keys {
 }

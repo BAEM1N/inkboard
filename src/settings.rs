@@ -1,183 +1,154 @@
+//! ⋯ 설정 패널과 글꼴 목록. 한 줄에 한 가지씩, 이름은 왼쪽에 두고 고르거나 켜는 것은 오른쪽에 둔다.
 use crate::*;
-const W: f32 = 334.;
-pub fn layout(a: &App) -> (Vec<Item>, f32, f32) {
-    use Act::*;
-    let mut items = vec![];
-    let mut y = 18.;
-    let mut row = |title: &'static str, actions: Vec<Act>, gap: bool| {
-        if gap {
-            items.push((22., y + 5., W - 12., 1., It::Sep));
-            y += 12.;
-        }
-        let offset = if title.is_empty() { 0. } else { 108. };
-        if offset > 0. {
-            items.push((16., y, offset, 34., It::Caption(title)));
-        }
-        let step = (W - offset + 4.) / actions.len() as f32;
-        for (i, act) in actions.into_iter().enumerate() {
-            items.push((
-                16. + offset + step * i as f32,
-                y,
-                step - 4.,
-                34.,
-                It::Btn(act),
-            ));
-        }
-        y += 38.;
-    };
-    for (n, chunk) in (0..a.monitors.len())
-        .collect::<Vec<_>>()
-        .chunks(5)
-        .enumerate()
-    {
-        row(
-            if n == 0 { "판서 화면" } else { " " },
-            chunk.iter().copied().map(MonitorPick).collect(),
-            false,
-        );
+use Act::*;
+
+const W: f32 = 332.0; // 패널 폭
+const PAD: f32 = 6.0; // 패널 가장자리에서 줄까지
+const GAP: f32 = 10.0; // 줄 가장자리에서 내용까지
+const ROW: f32 = 34.0;
+const PICK: f32 = 200.0; // 오른쪽에서 고르는 칸의 폭
+
+struct Rows { items: Vec<Item>, y: f32 }
+
+impl Rows {
+    fn new() -> Self { Self { items: vec![], y: M + PAD } }
+
+    /// 줄 전체가 버튼 하나다.
+    fn button(&mut self, act: Act, h: f32) {
+        self.items.push((M + PAD, self.y, W - 2.0 * PAD, h, It::Btn(act)));
+        self.y += h;
     }
-    row(
-        "툴바 크기",
-        (0..UI_SCALES.len()).map(UiScale).collect(),
-        false,
-    );
-    row(
-        if a.fx.active(17) {
-            "조명 반경"
-        } else {
-            "확대 배율"
-        },
-        vec![Effect(20), Effect(0), Effect(21)],
-        false,
-    );
-    row(
-        "기본 캡처",
-        vec![DefaultShot(false), DefaultShot(true)],
-        true,
-    );
-    row("저장 폴더", vec![OpenFolder, PickFolder], false);
-    row("", vec![Lesson(29)], false);
-    row("", vec![Lesson(25)], true);
-    row("", vec![Lesson(32)], false);
-    row("", vec![OpenPdf, FontMenu, Lesson(30)], false);
-    row("", vec![Shortcuts, Close], true);
-    (items, W + 32., y + 14.)
+
+    /// 이름 오른쪽에 `acts`를 같은 폭으로 놓는다. 여럿 가운데 하나를 고르는 것이면 한 칸으로 묶고, 아니면 버튼을 띄워 놓는다.
+    fn pick(&mut self, image: &'static str, name: &'static str, one: bool, acts: impl ExactSizeIterator<Item = Act>) {
+        let (x, gap) = (M + W - PAD - GAP - PICK, if one { 0.0 } else { 6.0 });
+        let w = (PICK + gap) / acts.len() as f32;
+        self.items.push((M + PAD, self.y, W - 2.0 * PAD - PICK, ROW, It::Caption(image, name)));
+        if one { self.items.push((x, self.y + 3.0, PICK, ROW - 6.0, It::Track)); }
+        self.items.extend(acts.enumerate().map(|(i, act)| (x + w * i as f32, self.y, w - gap, ROW, It::Btn(act))));
+        self.y += ROW;
+    }
+
+    fn line(&mut self) {
+        self.items.push((M + PAD + GAP, self.y + 5.0, W - 2.0 * (PAD + GAP), 1.0, It::Sep));
+        self.y += 11.0;
+    }
+
+    fn end(self) -> (Vec<Item>, f32, f32) { (self.items, W + 2.0 * M, self.y + PAD + M) }
 }
+
+pub fn layout(a: &App) -> (Vec<Item>, f32, f32) {
+    let mut r = Rows::new();
+    for act in [OpenPdf, Lesson(32), ClearDoc] { r.button(act, ROW); }
+    r.line();
+    for act in [FontMenu, Lesson(25)] { r.button(act, ROW); }
+    r.line();
+    r.pick("camera", "기본 캡처", true, [false, true].map(DefaultShot).into_iter());
+    r.pick("folder", "저장 폴더", false, [OpenFolder, PickFolder].into_iter());
+    for act in [Lesson(29), Lesson(30)] { r.button(act, ROW); }
+    r.line();
+    if a.monitors.len() > 1 { r.pick("monitor", "판서 화면", true, (0..a.monitors.len()).map(MonitorPick)); }
+    r.pick("move-diagonal", "툴바 크기", true, (0..UI_SCALES.len()).map(UiScale));
+    let (image, name) = if a.fx.active(17) { ("scan", "조명 크기") } else { ("zoom-in", "확대 배율") };
+    r.pick(image, name, false, [Effect(20), Effect(0), Effect(21)].into_iter());
+    r.button(Shortcuts, ROW);
+    r.line();
+    r.button(Close, ROW);
+    r.end()
+}
+
+/// 설정 패널 자리에 여는 글꼴 목록. 글꼴이 모두 깔려 있어도 툴바보다 높아지지 않게 줄이 조금 낮다.
+pub fn font_list() -> (Vec<Item>, f32, f32) {
+    let mut r = Rows::new();
+    r.button(Back, ROW);
+    r.line();
+    for i in 0..text::avail_count() { r.button(FontChoice(i), 30.0); }
+    r.line();
+    r.button(FontPick, ROW);
+    r.end()
+}
+
+const FG: [u8; 3] = [232, 234, 237];
+const MUTED: [u8; 3] = [165, 173, 187];
+const DIM: [u8; 3] = [107, 112, 120];
+const BLUE: [u8; 3] = [157, 184, 255];
+const RED: [u8; 3] = [255, 160, 154];
+const ORANGE: [u8; 3] = [255, 175, 125];
+
+/// 두 패널의 항목이면 그리고 true
 pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: bool) -> bool {
-    use Act::*;
-    let cy = y + h / 2.;
-    let fg = [232, 234, 237];
-    let muted = [174, 184, 199];
-    let blue = [157, 184, 255];
-    let left = |pm: &mut PixmapMut, t: &str, color| {
-        let px = 13. * s;
-        text::draw_str_center(
-            pm,
-            t,
-            x + 10. * s + text::measure(0, t, px).0 / 2.,
-            cy,
-            px,
-            color,
-        );
+    let (left, right, cy) = (x + GAP * s, x + w - GAP * s, y + h / 2.0);
+    let image = |pm: &mut PixmapMut, name: &str, cx: f32, [r, g, b]: [u8; 3]| icon(pm, lucide(name), &hex(r, g, b), cx, cy, 16.0 * s);
+    let title = |pm: &mut PixmapMut, name: &str, label: &str, color: [u8; 3]| {
+        image(pm, name, left + 8.0 * s, if color == FG { MUTED } else { color });
+        text::draw_ui(pm, label, left + 27.0 * s, cy, 13.5 * s, 0.0, color);
     };
     let act = match it {
-        It::Caption(t) => {
-            left(pm, t, muted);
-            return true;
-        }
+        It::Caption(name, label) => { title(pm, name, label, FG); return true; }
+        It::Track => { fill(pm, rrect(x, y, w, h, 7.0 * s), col(255, 255, 255, 15)); return true; }
         It::Btn(act) => act,
         _ => return false,
     };
-    let mut selected = false;
-    let mut color = fg;
-    let label = match act {
-        MonitorPick(n) => {
-            selected = n == a.mon_idx;
-            format!("{}", n + 1)
-        }
-        DefaultShot(area) => {
-            selected = area == a.lesson.area;
-            if area {
-                "영역 선택"
-            } else {
-                "전체 화면"
-            }
-            .into()
-        }
-        OpenFolder => "열기".into(),
-        PickFolder => "변경".into(),
-        OpenPdf => "PDF 열기".into(),
-        FontMenu => "글꼴 선택".into(),
-        Shortcuts => {
-            let n = a.keys.conflicts();
-            if n > 0 {
-                color = [255, 175, 125];
-                format!("단축키 설정 · 충돌 {n}")
-            } else {
-                "단축키 설정".into()
-            }
-        }
-        Close => {
-            color = [255, 160, 154];
-            "Inkboard 종료".into()
-        }
-        Effect(id @ (0 | 20 | 21)) => a.fx.label(id),
-        Lesson(30) => {
-            let (t, on) = lesson::label(a, 30);
-            selected = on;
-            t.into()
-        }
-        Lesson(id) => {
-            let (t, on) = lesson::label(a, id);
-            if hover {
-                fill(pm, rrect(x, y, w, h, 6. * s), col(255, 255, 255, 18));
-            }
-            left(pm, t, fg);
-            let end = x + w - 10. * s;
-            fill(
-                pm,
-                rrect(end - 34. * s, cy - 10. * s, 34. * s, 20. * s, 10. * s),
-                if on {
-                    col(157, 184, 255, 255)
-                } else {
-                    col(82, 89, 102, 255)
-                },
-            );
-            fill(
-                pm,
-                PathBuilder::from_circle(end - (if on { 10. } else { 24. }) * s, cy, 7. * s),
-                if on {
-                    col(20, 32, 58, 255)
-                } else {
-                    col(235, 239, 247, 255)
-                },
-            );
-            text::draw_str_center(
-                pm,
-                if on { "켜짐" } else { "꺼짐" },
-                end - 59. * s,
-                cy,
-                12. * s,
-                if on { blue } else { muted },
-            );
-            return true;
-        }
-        _ => return false,
+    // 오른쪽 칸에서 고르는 것: (글자, 지금 고른 것인지)
+    let cell = match act {
+        DefaultShot(area) => Some((if area { "영역 선택" } else { "전체 화면" }.to_string(), a.lesson.area == area)),
+        MonitorPick(i) => Some((format!("{}", i + 1), i == a.mon_idx)),
+        UiScale(i) => Some((format!("{}", (UI_SCALES[i] * 100.0).round()), UI_SCALE.load(Relaxed) == i)),
+        OpenFolder => Some(("열기".into(), false)),
+        PickFolder => Some(("변경".into(), false)),
+        Effect(_) => Some((a.fx.amount(), false)),
+        _ => None,
     };
-    if selected {
-        color = blue;
+    if let Some((label, on)) = cell {
+        if matches!(act, OpenFolder | PickFolder | Effect(20 | 21)) {
+            fill(pm, rrect(x, y + 3.0 * s, w, h - 6.0 * s, 7.0 * s), col(255, 255, 255, if hover { 50 } else { 32 }));
+        } else if on || hover && act != Effect(0) {
+            fill(pm, rrect(x + 2.0 * s, y + 5.0 * s, w - 4.0 * s, h - 10.0 * s, 5.0 * s), if on { col(79, 124, 255, 255) } else { col(255, 255, 255, 26) });
+        }
+        match act {
+            Effect(20) => image(pm, "minus", x + w / 2.0, FG),
+            Effect(21) => image(pm, "plus", x + w / 2.0, FG),
+            _ => text::draw_ui(pm, &label, x + w / 2.0, cy, 12.5 * s, 0.5, if on { [255; 3] } else { FG }),
+        }
+        return true;
     }
-    if act != Effect(0) {
-        fill(
-            pm,
-            rrect(x, y, w, h, 6. * s),
-            if selected {
-                col(55, 77, 126, 180)
-            } else {
-                col(255, 255, 255, if hover { 32 } else { 12 })
-            },
-        );
+    let off = act == ClearDoc && a.pages.view.is_none();
+    let (name, label, color) = match act {
+        OpenPdf => ("file-text", "PDF 열기", FG),
+        Lesson(32) => ("link", "PDF 자동 연동", FG),
+        ClearDoc => ("trash", "모든 쪽 판서 지우기", if off { DIM } else { RED }),
+        FontMenu => ("type", "글꼴", FG),
+        Lesson(25) => ("shapes", "도형 자동 보정", FG),
+        Lesson(29) => ("film", "GIF 함께 저장", FG),
+        Lesson(30) if a.tape.playing.is_some() => ("square", "재생 중지", BLUE),
+        Lesson(30) => ("play", "최근 판서 재생", FG),
+        Shortcuts => ("keyboard", "단축키", FG),
+        Close => ("power", "Inkboard 종료", RED),
+        Back => ("chevron-left", "글꼴", FG),
+        FontPick => ("search", "다른 글꼴 찾기…", FG),
+        FontChoice(_) => ("check", "", BLUE),
+        _ => return false, // 툴바 버튼
+    };
+    if hover && !off { fill(pm, rrect(x, y, w, h, 7.0 * s), col(255, 255, 255, 18)); }
+    match act {
+        FontChoice(i) => {
+            if text::is_current(i) { image(pm, name, left + 8.0 * s, color); }
+            text::draw_choice(pm, i, left + 27.0 * s, cy, 15.0 * s, FG);
+        }
+        _ => title(pm, name, label, color),
     }
-    text::draw_str_center(pm, &label, x + w / 2., cy, 13. * s, color);
+    match act {
+        Lesson(id @ (25 | 29 | 32)) => {
+            let on = lesson::is_on(a, id);
+            fill(pm, rrect(right - 32.0 * s, cy - 9.0 * s, 32.0 * s, 18.0 * s, 9.0 * s), if on { col(79, 124, 255, 255) } else { col(255, 255, 255, 46) });
+            fill(pm, PathBuilder::from_circle(right - if on { 9.0 } else { 23.0 } * s, cy, 6.5 * s), col(255, 255, 255, 255));
+        }
+        FontMenu => {
+            image(pm, "chevron-right", right - 3.0 * s, MUTED);
+            text::draw_current(pm, right - 15.0 * s, cy, 13.0 * s, 170.0 * s, MUTED);
+        }
+        Shortcuts if a.keys.conflicts() > 0 => text::draw_ui(pm, &format!("충돌 {}", a.keys.conflicts()), right, cy, 12.5 * s, 1.0, ORANGE),
+        _ => {}
+    }
     true
 }

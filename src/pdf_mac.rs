@@ -60,10 +60,10 @@ unsafe impl Sync for Page {}
 impl Drop for Page { fn drop(&mut self) { unsafe { CGImageRelease(self.img) } } }
 
 type Key = (u32, i32, i32); // (쪽, 가용 폭, 가용 높이) 픽셀
-enum Req { Open(String), Render(Key) }
+enum Req { Open(u64, String), Render(u64, Key) }
 
 #[derive(Default)]
-struct Shared { cache: Vec<(Key, Arc<Page>)>, count: u32, error: Option<String> }
+struct Shared { serial: u64, cache: Vec<(Key, Arc<Page>)>, count: u32, error: Option<String> }
 impl Shared {
     fn get(&mut self, k: Key) -> Option<Arc<Page>> {
         let i = self.cache.iter().position(|(kk, _)| *kk == k)?;
@@ -81,15 +81,16 @@ impl Shared {
 
 // ───────────────────────── 렌더링 스레드 ─────────────────────────
 
-enum Note { Loaded, Rendered(u32) }
-fn notify(n: Note) {
+enum Note { Loaded, Rendered(Key) }
+fn notify(serial: u64, n: Note) {
     extern "C" fn run(ctx: *mut c_void) {
-        let n = unsafe { *Box::from_raw(ctx as *mut Note) };
+        let (serial, n) = unsafe { *Box::from_raw(ctx as *mut (u64, Note)) };
+        if serial != ui().serial { return; }
         unsafe {
-            match n { Note::Loaded => loaded(), Note::Rendered(p) => rendered(p) }
+            match n { Note::Loaded => loaded(), Note::Rendered(k) => rendered(k) }
         }
     }
-    unsafe { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), Box::into_raw(Box::new(n)) as *mut c_void, run); }
+    unsafe { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), Box::into_raw(Box::new((serial, n))) as *mut c_void, run); }
 }
 
 struct Doc(*mut c_void);
@@ -137,6 +138,7 @@ fn render(doc: &Doc, k: Key) -> Option<Page> {
 
 fn worker(rx: mpsc::Receiver<Req>, sh: Arc<Mutex<Shared>>) {
     let mut doc: Option<Doc> = None;
+    let mut serial = 0;
     let mut prefetch: Vec<Key> = vec![];
     loop {
         let first = if prefetch.is_empty() {
@@ -149,20 +151,22 @@ fn worker(rx: mpsc::Receiver<Req>, sh: Arc<Mutex<Shared>>) {
         while let Ok(m) = rx.try_recv() { msgs.push(m); }
         for m in msgs {
             match m {
-                Req::Open(p) => {
+                Req::Open(id, p) => {
+                    serial = id;
                     prefetch.clear();
                     want = None;
                     let r = open_doc(&p);
                     let mut s = sh.lock().unwrap();
+                    s.serial = serial;
                     s.cache.clear();
                     match r {
                         Ok(d) => { s.count = unsafe { CGPDFDocumentGetNumberOfPages(d.0) } as u32; s.error = None; doc = Some(d); }
                         Err(e) => { s.count = 0; s.error = Some(format!("PDF를 열 수 없습니다.\n{e}")); doc = None; }
                     }
                     drop(s);
-                    notify(Note::Loaded);
+                    notify(serial, Note::Loaded);
                 }
-                Req::Render(k) => want = Some(k),
+                Req::Render(id, k) => if id == serial { want = Some(k); },
             }
         }
         let Some(d) = &doc else { prefetch.clear(); continue };
@@ -171,7 +175,7 @@ fn worker(rx: mpsc::Receiver<Req>, sh: Arc<Mutex<Shared>>) {
             if sh.lock().unwrap().get(k).is_none() {
                 if let Some(p) = render(d, k) { sh.lock().unwrap().put(k, Arc::new(p)); }
             }
-            notify(Note::Rendered(k.0));
+            notify(serial, Note::Rendered(k));
             prefetch.clear();
             if k.0 >= 1 { prefetch.push((k.0 - 1, k.1, k.2)); }
             if k.0 + 1 < count { prefetch.push((k.0 + 1, k.1, k.2)); }
@@ -187,7 +191,7 @@ fn worker(rx: mpsc::Receiver<Req>, sh: Arc<Mutex<Shared>>) {
 
 // ───────────────────────── 판서 앱과 연결 ─────────────────────────
 
-fn state_dir() -> PathBuf { config_path().with_file_name("pdfview") }
+fn state_dir() -> PathBuf { config::dir().join("pdfview") }
 
 /// 열린 뷰어들이 알린 화면 상태: (프로세스, 창 번호, 문서 ID, 쪽(1부터), 쪽 위치 x, y, 폭, 높이 — 창 왼쪽 위 기준 점 단위)
 pub struct Published { pub pid: i32, pub wid: isize, pub id: usize, pub page: usize, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
@@ -220,15 +224,18 @@ struct Ui {
     osd_text: *mut AnyObject,
     tx: mpsc::Sender<Req>,
     sh: Arc<Mutex<Shared>>,
+    serial: u64,
     path: String,
     doc_id: usize,
     cur: u32,
     count: u32,
-    shown: Option<Arc<Page>>,
+    /// 화면에 보이는 쪽. 쪽을 넘겨도 새 그림이 나올 때까지는 앞 쪽을 그대로 둔다
+    shown: Option<(u32, Arc<Page>)>,
     digits: String,
     wheel: f64,
     swiped: bool,
     last_state: String,
+    retry: bool,
 }
 static mut UI: Option<Ui> = None;
 fn ui() -> &'static mut Ui { unsafe { (*std::ptr::addr_of_mut!(UI)).as_mut().expect("pdf ui") } }
@@ -246,9 +253,11 @@ unsafe fn request() {
     let u = ui();
     if u.count == 0 { redraw(); return; }
     let k = key_now();
-    if let Some(p) = u.sh.lock().unwrap().get(k) { u.shown = Some(p); }
-    let _ = u.tx.send(Req::Render(k));
-    update_title();
+    let mut s = u.sh.lock().unwrap();
+    if s.serial != u.serial { return; }
+    if let Some(p) = s.get(k) { u.shown = Some((k.0, p)); }
+    drop(s);
+    let _ = u.tx.send(Req::Render(u.serial, k));
     redraw();
 }
 
@@ -256,10 +265,7 @@ unsafe fn go(page: i64) {
     let u = ui();
     if u.count == 0 { return; }
     let p = page.clamp(0, u.count as i64 - 1) as u32;
-    if p == u.cur { return; }
-    u.cur = p;
-    u.shown = None;
-    request();
+    if p != u.cur { u.cur = p; request(); }
 }
 
 unsafe fn update_title() {
@@ -271,38 +277,49 @@ unsafe fn update_title() {
 
 unsafe fn open_path(path: &str) {
     let u = ui();
-    pages::pdf_pos_save(&u.path, u.cur);
+    remember();
     let abs = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
-    // 명령줄 파일은 AppKit도 한 번 더 열어 달라고 보낸다
-    if abs == u.path { return; }
+    // 명령줄 파일은 AppKit도 한 번 더 열어 달라고 보낸다. 열지 못했던 파일은 다시 연다
+    let failed = { let s = u.sh.lock().unwrap(); s.serial == u.serial && s.error.is_some() };
+    if abs == u.path && !failed { return; }
+    u.serial += 1;
     u.path = abs.clone();
     u.doc_id = pages::document(&abs);
     u.count = 0;
     u.shown = None;
-    u.cur = pages::pdf_pos_load(&abs);
+    u.cur = pages::last_page(&abs);
     update_title();
-    let _ = u.tx.send(Req::Open(abs.clone()));
+    let _ = u.tx.send(Req::Open(u.serial, abs.clone()));
     let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: ns_str(&abs)];
     let dc: *mut AnyObject = msg_send![class!(NSDocumentController), sharedDocumentController];
     let _: () = msg_send![dc, noteNewRecentDocumentURL: url];
     redraw();
 }
 
+/// 어디까지 봤는지 남긴다. 열지 못한 파일이면 앞서 남긴 쪽을 그대로 둔다
+unsafe fn remember() {
+    let u = ui();
+    if u.count > 0 { pages::save_last_page(&u.path, u.cur); }
+}
+
 unsafe fn loaded() {
     let u = ui();
     let s = u.sh.lock().unwrap();
+    if s.serial != u.serial { return; }
     u.count = s.count;
     drop(s);
     if u.cur >= u.count { u.cur = 0; }
     request();
 }
-unsafe fn rendered(page: u32) {
+unsafe fn rendered(k: Key) {
+    if k != key_now() { return; }
     let u = ui();
-    let k = key_now();
-    if page == k.0 {
-        if let Some(p) = u.sh.lock().unwrap().get(k) { u.shown = Some(p); }
-        redraw();
-    }
+    let mut s = u.sh.lock().unwrap();
+    if s.serial != u.serial { return; }
+    // 그리지 못한 쪽이면 앞 쪽을 지워 빈 화면으로 둔다
+    u.shown = s.get(k).map(|p| (k.0, p));
+    drop(s);
+    redraw();
 }
 
 unsafe fn cg(r: f64, g: f64, b: f64, a: f64) -> *mut CGColor { CGColorCreateSRGB(r, g, b, a) }
@@ -314,12 +331,14 @@ unsafe fn redraw() {
     let k = backing();
     let _: () = msg_send![class!(CATransaction), begin];
     let _: () = msg_send![class!(CATransaction), setDisableActions: true];
-    let err = u.sh.lock().unwrap().error.clone();
+    let s = u.sh.lock().unwrap();
+    let err = if s.serial == u.serial { s.error.clone() } else { None };
+    drop(s);
     let mut text = String::new();
     let mut page_rect = None;
     if let Some(e) = err {
         text = e;
-    } else if let Some(p) = &u.shown {
+    } else if let Some((_, p)) = &u.shown {
         // 창 크기가 바뀌어 새 그림을 기다리는 동안엔 기존 그림을 늘려 보여 준다
         let s = (b.size.width * k / p.w as f64).min(b.size.height * k / p.h as f64);
         let (dw, dh) = (p.w as f64 * s / k, p.h as f64 * s / k);
@@ -350,38 +369,59 @@ unsafe fn redraw() {
 unsafe fn publish(page: Option<NSRect>) {
     let u = ui();
     let file = state_dir().join(std::process::id().to_string());
-    let state = match page {
-        Some(r) if u.count > 0 && !u.path.is_empty() => {
+    let state = match (page, &u.shown) {
+        (Some(r), Some((shown, _))) if u.count > 0 && !u.path.is_empty() => {
             let wr: NSRect = msg_send![u.view, convertRect: r, toView: null_mut::<AnyObject>()];
             let fr: NSRect = msg_send![u.win, frame];
             let wid: isize = msg_send![u.win, windowNumber];
-            format!("{} {:x} {} {:.2} {:.2} {:.2} {:.2} {}", wid, u.doc_id, u.cur + 1, wr.origin.x,
+            format!("{} {:x} {} {:.2} {:.2} {:.2} {:.2} {}", wid, u.doc_id, shown + 1, wr.origin.x,
                 fr.size.height - wr.origin.y - wr.size.height, wr.size.width, wr.size.height, std::process::id())
         }
         _ => String::new(),
     };
     if state == u.last_state { return; }
-    u.last_state = state.clone();
-    if state.is_empty() {
-        let _ = std::fs::remove_file(&file);
-    } else {
+    if !state.is_empty() {
         let _ = std::fs::create_dir_all(state_dir());
         let tmp = file.with_extension("tmp");
-        if std::fs::write(&tmp, &state).is_ok() { let _ = std::fs::rename(&tmp, &file); }
+        if std::fs::write(&tmp, &state).and_then(|_| std::fs::rename(&tmp, &file)).is_ok() {
+            u.last_state = state;
+            return;
+        }
+        let _ = std::fs::remove_file(tmp);
+    }
+    // 폴더에 쓸 수 없어도 기존 파일을 비울 수 있으면 옛 쪽과의 연결을 끊는다.
+    if std::fs::remove_file(&file).or_else(|e| {
+        use std::os::unix::fs::OpenOptionsExt;
+        if e.kind() == std::io::ErrorKind::NotFound { return Ok(()); }
+        std::fs::OpenOptions::new().write(true).truncate(true).custom_flags(libc::O_NOFOLLOW).open(&file).map(|_| ())
+    }).is_ok() {
+        u.last_state.clear();
+        if state.is_empty() { return; }
+    }
+    if !u.retry {
+        u.retry = true;
+        let block = block2::RcBlock::new(|_t: *mut AnyObject| {
+            if ui().retry { ui().retry = false; redraw(); }
+        });
+        let _: *mut AnyObject = msg_send![class!(NSTimer), scheduledTimerWithTimeInterval: 0.5f64, repeats: false, block: &*block];
     }
 }
 
 unsafe fn cleanup() {
-    let u = ui();
-    pages::pdf_pos_save(&u.path, u.cur);
-    let _ = std::fs::remove_file(state_dir().join(std::process::id().to_string()));
-    u.last_state.clear();
+    remember();
+    ui().serial += 1;
+    publish(None);
+    ui().retry = false;
 }
+
+#[link(name = "UniformTypeIdentifiers", kind = "framework")]
+extern "C" {}
 
 unsafe fn open_dialog() {
     let panel: *mut AnyObject = msg_send![class!(NSOpenPanel), openPanel];
-    let types: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: ns_str("pdf")];
-    let _: () = msg_send![panel, setAllowedFileTypes: types];
+    let pdf: *mut AnyObject = msg_send![class!(UTType), typeWithIdentifier: ns_str("com.adobe.pdf")];
+    let types: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: pdf];
+    let _: () = msg_send![panel, setAllowedContentTypes: types];
     let _: () = msg_send![panel, setAllowsMultipleSelection: false];
     let r: isize = msg_send![panel, runModal];
     if r == 1 {
@@ -548,8 +588,8 @@ unsafe fn text_layer(size: f64, gray: f64) -> *mut AnyObject {
     t
 }
 
-/// 뷰어 실행. args: [파일] [--at X Y]  (--at: 그 픽셀 좌표가 있는 모니터에 띄움)
-pub fn run(args: Vec<String>) {
+/// 뷰어 실행. `at`은 띄울 모니터 안의 한 점(픽셀)
+pub fn run(file: Option<String>, at: Option<(i32, i32)>) {
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let _: bool = msg_send![app, setActivationPolicy: 0isize]; // 일반 앱 (Dock·⌘Tab)
@@ -558,15 +598,6 @@ pub fn run(args: Vec<String>) {
         let dlg = delegate();
         let _: () = msg_send![app, setDelegate: dlg];
 
-        let mut file = None;
-        let mut at = None;
-        let mut i = 0;
-        while i < args.len() {
-            if args[i] == "--at" && i + 2 < args.len() {
-                if let (Ok(x), Ok(y)) = (args[i + 1].parse::<i32>(), args[i + 2].parse::<i32>()) { at = Some((x, y)); }
-                i += 3;
-            } else { file = Some(args[i].clone()); i += 1; }
-        }
         // 판서 모니터의 작업 영역을 꽉 채운 창 (⌃⌘F: 전체 화면)
         let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
         let n: usize = msg_send![screens, count];
@@ -623,7 +654,7 @@ pub fn run(args: Vec<String>) {
         std::thread::spawn(move || worker(rx, sh2));
         UI = Some(Ui {
             win, view, page, msg, osd, osd_text, tx, sh, path: String::new(), doc_id: 0, cur: 0, count: 0,
-            shown: None, digits: String::new(), wheel: 0.0, swiped: false, last_state: String::new(),
+            shown: None, digits: String::new(), wheel: 0.0, swiped: false, last_state: String::new(), serial: 0, retry: false,
         });
         if let Some(p) = file { open_path(&p); }
         update_title();
@@ -634,12 +665,3 @@ pub fn run(args: Vec<String>) {
     }
 }
 
-/// 판서 앱에서 PDF 열기: 자기 자신을 --pdf 로 실행 (판서와 독립된 창)
-pub unsafe fn open(a: &mut App, path: &str) {
-    let Ok(me) = std::env::current_exe() else { return };
-    let r = a.monitors[a.mon_idx];
-    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-    if std::process::Command::new(&me).arg("--pdf").arg(path).arg("--at").arg(cx.to_string()).arg(cy.to_string()).spawn().is_err() {
-        a.flash("PDF 뷰어를 실행하지 못했습니다");
-    }
-}

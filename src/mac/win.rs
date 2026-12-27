@@ -40,8 +40,6 @@ extern "C" {}
 
 /// BGRA, 알파 곱셈 완료 (tiny-skia 버퍼를 R·B 바꿔 칠한 것과 같은 배치)
 pub const BGRA_PREMUL: u32 = 2 | (2 << 12);
-/// BGRA, 알파 곱셈 안 함 (아이콘용)
-pub const BGRA_STRAIGHT: u32 = 4 | (2 << 12);
 
 pub unsafe fn srgb() -> *mut c_void {
     static mut CS: *mut c_void = null_mut();
@@ -112,6 +110,10 @@ pub unsafe fn refresh_screens() {
     SCALE = s;
 }
 pub fn scale() -> f64 { unsafe { SCALE } }
+
+/// 화면 구성이 바뀌면서 공통 배율이 달라진 비율. 한 번 물으면 1로 돌아간다
+pub unsafe fn take_rescale() -> f64 { std::mem::replace(&mut *std::ptr::addr_of_mut!(RESCALE), 1.0) }
+static mut RESCALE: f64 = 1.0;
 
 pub fn px_rect(r: NSRect) -> RECT {
     let (s, h) = unsafe { (SCALE, PRIMARY_H) };
@@ -207,6 +209,7 @@ pub struct Win {
     pub ns: *mut AnyObject,
     pub view: *mut AnyObject,
     pub img: *mut AnyObject,
+    tracking: *mut AnyObject,
     pub class: String,
     pub ex: u32,
     pub style: u32,
@@ -230,18 +233,24 @@ static mut DRAG: Option<(HWND, (f64, f64), RECT)> = None;
 static mut PRECISE: Option<(f32, f32)> = None;
 static mut PASS: bool = false;
 static mut QUIT: bool = false;
+/// 떠 있는 모달 대화상자의 수
+static mut MODAL: u32 = 0;
 pub static mut LEVEL: isize = 1000; // NSScreenSaverWindowLevel
 
-/// 창 높이: 판서 레이어가 맨 아래, 그 위에 효과·입력 상자·시계, 툴바·패널·알림은 항상 맨 위.
+/// 창 높이: 판서 레이어가 맨 아래, 그 위에 효과·입력 상자·시계, 툴바·패널·알림. 영역을 고르는 창은 툴바까지 덮는다.
 /// 같은 높이에 두면 펜 모드의 판서 레이어가 클릭으로 앞에 나와 툴바 클릭을 가로챈다.
 fn level_for(class: &str) -> isize {
     let base = unsafe { LEVEL };
     match class {
         "InkboardOverlay" => base,
         "InkboardToolbar" | "InkboardFlyout" | "InkboardToast" => base + 2,
+        "InkboardRegion" => base + 3,
         _ => base + 1,
     }
 }
+
+/// 창을 제 높이에 둔다. 모달 대화상자가 떠 있는 동안에는 대화상자를 가리지 않게 일반 높이로 내린다.
+unsafe fn apply_level(w: &Win) { let _: () = msg_send![w.ns, setLevel: if MODAL > 0 { 0isize } else { w.level }]; }
 
 fn wins() -> &'static mut Vec<*mut Win> { unsafe { &mut *std::ptr::addr_of_mut!(WINS) } }
 fn classes() -> &'static mut HashMap<String, Class> { unsafe { (*std::ptr::addr_of_mut!(CLASSES)).get_or_insert_with(HashMap::new) } }
@@ -252,7 +261,8 @@ pub unsafe fn win<'a>(h: HWND) -> Option<&'a mut Win> {
     if wins().contains(&p) && (*p).alive { Some(&mut *p) } else { None }
 }
 unsafe fn by_ns(ns: *const AnyObject) -> HWND {
-    wins().iter().copied().find(|&w| (*w).alive && ((*w).ns as *const AnyObject == ns || (*w).view as *const AnyObject == ns)).map_or(null_mut(), |w| w as HWND)
+    if ns.is_null() { return null_mut(); }
+    wins().iter().copied().find(|&w| (*w).alive && (std::ptr::eq((*w).ns, ns) || std::ptr::eq((*w).view, ns))).map_or(null_mut(), |w| w as HWND)
 }
 /// 창 프로시저 호출
 pub unsafe fn call(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -300,7 +310,7 @@ pub unsafe fn CreateWindowExW(ex: u32, class: PCWSTR, _title: PCWSTR, style: u32
     let mut wv = Box::new(Win {
         proc_: None, ns: null_mut(), view: null_mut(), img: null_mut(), class: cname.clone(), ex, style, parent,
         id: menu as isize, rect, timers: HashMap::new(), props: HashMap::new(), alive: true, edit: false,
-        cursor: null_mut(), font: null_mut(), level: level_for(&cname),
+        cursor: null_mut(), font: null_mut(), level: level_for(&cname), tracking: null_mut(),
     });
     if let Some(c) = classes().get(&cname) { wv.proc_ = c.proc_; wv.cursor = c.cursor; }
     if style & WS_CHILD != 0 {
@@ -342,7 +352,6 @@ pub unsafe fn CreateWindowExW(ex: u32, class: PCWSTR, _title: PCWSTR, style: u32
     let _: () = msg_send![ns, setReleasedWhenClosed: false];
     let _: () = msg_send![ns, setFloatingPanel: true];
     let _: () = msg_send![ns, setWorksWhenModal: true];
-    let _: () = msg_send![ns, setLevel: wv.level];
     // 모든 데스크톱·전체 화면 앱 위, 창 순환(⌘`)에서 제외
     let _: () = msg_send![ns, setCollectionBehavior: (1usize | 16 | 64 | 256)];
     let _: () = msg_send![ns, setIgnoresMouseEvents: ex & WS_EX_TRANSPARENT != 0];
@@ -363,7 +372,9 @@ pub unsafe fn CreateWindowExW(ex: u32, class: PCWSTR, _title: PCWSTR, style: u32
     let ta: *mut AnyObject = msg_send![class!(NSTrackingArea), alloc];
     let ta: *mut AnyObject = msg_send![ta, initWithRect: NSRect::ZERO, options: opts, owner: view, userInfo: null_mut::<AnyObject>()];
     let _: () = msg_send![view, addTrackingArea: ta];
+    wv.tracking = ta;
     wv.ns = ns;
+    apply_level(&wv);
     wv.view = view;
     wv.img = img;
     let p = Box::into_raw(wv);
@@ -379,27 +390,38 @@ pub unsafe fn DestroyWindow(h: HWND) -> BOOL {
     for (_, t) in w.timers.drain() { let _: () = msg_send![t, invalidate]; }
     // 자식부터
     for c in wins().clone() { if (*c).alive && (*c).parent == h && (*c).style & WS_CHILD != 0 { DestroyWindow(c as HWND); } }
+    // 늦게 온 메시지가 같은 주소의 새 창으로 가지 않도록 `Win` 기록은 해제하지 않는다
     w.alive = false;
+    wins().retain(|&p| p as HWND != h);
     if CAPTURE == h { CAPTURE = null_mut(); }
     if matches!(DRAG, Some((d, _, _)) if d == h) { DRAG = None; }
     if w.edit {
         let _: () = msg_send![w.view, removeFromSuperview];
     } else if !w.ns.is_null() {
         let was_key: bool = msg_send![w.ns, isKeyWindow];
+        let _: () = msg_send![w.view, removeTrackingArea: w.tracking];
         let _: () = msg_send![w.ns, orderOut: null_mut::<AnyObject>()];
         let _: () = msg_send![w.ns, close];
-        if was_key { give_back_focus(); }
+        let _: () = msg_send![w.img, setContents: null_mut::<AnyObject>()];
+        if was_key { give_back_keys(); }
+    }
+    // 자기 이벤트를 처리하는 중일 수 있어 그 이벤트가 끝난 뒤에 해제되게 한다
+    for obj in [w.tracking, w.img, w.view, w.ns] {
+        if !obj.is_null() { let _: *mut AnyObject = msg_send![obj, autorelease]; }
     }
     1
 }
 
+/// macOS는 앱을 비활성으로 바꾸면 앞서 쓰던 앱이 키보드를 받으므로 기억할 것이 없다
+pub unsafe fn take_keys() {}
 /// 입력 창을 닫은 뒤에는 키보드를 원래 앱(발표 프로그램 등)으로 돌려준다
-unsafe fn give_back_focus() {
+pub unsafe fn give_back_keys() {
     let any_key = wins().iter().any(|&w| (*w).alive && !(*w).ns.is_null() && { let k: bool = msg_send![(*w).ns, isKeyWindow]; k });
     if !any_key {
         let app = ns_app();
-        let r: bool = msg_send![app, respondsToSelector: sel!(deactivate)];
-        if r { let _: () = msg_send![app, deactivate]; }
+        let key: *mut AnyObject = msg_send![app, keyWindow];
+        if !key.is_null() { return; }
+        let _: () = msg_send![app, deactivate];
     }
 }
 
@@ -561,7 +583,8 @@ unsafe fn apply_font(h: HWND) {
     let Some(Gdi::Font { face, px }) = gdi(w.font) else { return };
     let size = *px / scale();
     let fm: *mut AnyObject = msg_send![class!(NSFontManager), sharedFontManager];
-    let mut f: *mut AnyObject = msg_send![fm, fontWithFamily: ns_str(face), traits: 0usize, weight: 5isize, size: size];
+    let mut f = crate::mac::built_in_font(face, size);
+    if f.is_null() { f = msg_send![fm, fontWithFamily: ns_str(face), traits: 0usize, weight: 5isize, size: size]; }
     if f.is_null() { f = msg_send![class!(NSFont), fontWithName: ns_str(face), size: size]; }
     if f.is_null() { f = msg_send![class!(NSFont), systemFontOfSize: size]; }
     let _: () = msg_send![w.view, setFont: f];
@@ -601,7 +624,7 @@ pub unsafe fn KillTimer(h: HWND, id: usize) -> BOOL {
     match w.timers.remove(&id) { Some(t) => { let _: () = msg_send![t, invalidate]; 1 } None => 0 }
 }
 
-pub unsafe fn SetCapture(h: HWND) -> HWND { std::mem::replace(&mut CAPTURE, h) }
+pub unsafe fn SetCapture(h: HWND) -> HWND { std::ptr::replace(std::ptr::addr_of_mut!(CAPTURE), h) }
 pub unsafe fn ReleaseCapture() -> BOOL { CAPTURE = null_mut(); 1 }
 pub unsafe fn GetCapture() -> HWND { CAPTURE }
 pub unsafe fn TrackMouseEvent(_: *mut TRACKMOUSEEVENT) -> BOOL { 1 }
@@ -611,20 +634,17 @@ pub unsafe fn SetForegroundWindow(h: HWND) -> BOOL {
     let Some(w) = win(h) else { return 0 };
     let ns = if w.edit { win(w.parent).map_or(null_mut(), |p| p.ns) } else { w.ns };
     if ns.is_null() { return 0; }
-    // 메뉴 막대 앱은 활성화돼야 키 입력이 온다. macOS 14부터는 새 activate 경로도 함께 요청한다
+    // 메뉴 막대 앱은 활성화돼야 키 입력이 온다.
     activate_app();
     let _: () = msg_send![ns, orderFrontRegardless];
     let _: () = msg_send![ns, makeKeyWindow];
     1
 }
-/// 앱을 앞으로. macOS 14부터 activateIgnoringOtherApps는 무시되므로 새 activate와 NSRunningApplication도 함께 쓴다
+/// 앱을 앞으로
 pub unsafe fn activate_app() {
-    let app = ns_app();
-    let _: () = msg_send![app, activateIgnoringOtherApps: true];
-    let r: bool = msg_send![app, respondsToSelector: sel!(activate)];
-    if r { let _: () = msg_send![app, activate]; }
+    let _: () = msg_send![ns_app(), activate];
     let me: *mut AnyObject = msg_send![class!(NSRunningApplication), currentApplication];
-    let _: bool = msg_send![me, activateWithOptions: 3usize]; // AllWindows | IgnoringOtherApps
+    let _: bool = msg_send![me, activateWithOptions: 1usize]; // AllWindows
 }
 pub unsafe fn SetFocus(h: HWND) -> HWND {
     let Some(w) = win(h) else { return null_mut() };
@@ -691,20 +711,39 @@ pub unsafe fn UpdateLayeredWindowIndirect(h: HWND, info: *const UPDATELAYEREDWIN
     let alpha = if i.pblend.is_null() { 255 } else { (*i.pblend).SourceConstantAlpha };
     show_image(h, pos, *i.psize, i.hdcSrc, alpha)
 }
-/// 확대 창: 이미지를 창 크기에 맞춰 늘려 올린다. round면 원으로 자른다 (이미지는 여기서 놓는다)
-pub unsafe fn show_scaled(h: HWND, img: *mut CGImage, r: RECT, round: bool) {
-    let Some(w) = win(h) else { CGImageRelease(img); return };
-    if w.ns.is_null() { CGImageRelease(img); return; }
+/// 확대 창: 새 그림이 없어도 창과 돋보기 원은 커서를 따라간다.
+pub unsafe fn show_scaled(h: HWND, img: Option<*mut CGImage>, frame: NSRect, r: RECT, circle: Option<(i32, i32, i32)>) {
+    let Some(w) = win(h) else { if let Some(img) = img { CGImageRelease(img); } return };
     let _: () = msg_send![class!(CATransaction), begin];
     let _: () = msg_send![class!(CATransaction), setDisableActions: true];
-    let _: () = msg_send![w.img, setContents: img as *mut AnyObject];
-    let _: () = msg_send![w.img, setMinificationFilter: ns_str("trilinear")];
-    let rad = if round { (r.right - r.left) as f64 / scale() / 2.0 } else { 0.0 };
-    let _: () = msg_send![w.img, setCornerRadius: rad];
-    let _: () = msg_send![w.img, setMasksToBounds: round];
-    let _: () = msg_send![class!(CATransaction), commit];
-    CGImageRelease(img);
     if r != w.rect { w.rect = r; apply_frame(w); }
+    let frame: NSRect = msg_send![w.view, convertRectToLayer: frame];
+    let _: () = msg_send![w.img, setFrame: frame];
+    if let Some(img) = img {
+        let _: () = msg_send![w.img, setContents: img as *mut AnyObject];
+        let _: () = msg_send![w.img, setMinificationFilter: ns_str("trilinear")];
+        CGImageRelease(img);
+    }
+    let layer: *mut AnyObject = msg_send![w.view, layer];
+    if let Some((x, y, radius)) = circle {
+        let s = scale();
+        let rad = radius as f64 / s;
+        let fr = NSRect::new(NSPoint::new(x as f64 / s - rad, y as f64 / s - rad), NSSize::new(2.0 * rad, 2.0 * rad));
+        let fr: NSRect = msg_send![w.view, convertRectToLayer: fr];
+        let mut mask: *mut AnyObject = msg_send![layer, mask];
+        if mask.is_null() {
+            mask = msg_send![class!(CALayer), layer];
+            let black = CGColorCreateSRGB(0.0, 0.0, 0.0, 1.0);
+            let _: () = msg_send![mask, setBackgroundColor: black];
+            CGColorRelease(black);
+            let _: () = msg_send![layer, setMask: mask];
+        }
+        let _: () = msg_send![mask, setFrame: fr];
+        let _: () = msg_send![mask, setCornerRadius: rad];
+    } else {
+        let _: () = msg_send![layer, setMask: null_mut::<AnyObject>()];
+    }
+    let _: () = msg_send![class!(CATransaction), commit];
     let _: () = msg_send![w.ns, setAlphaValue: 1.0f64];
 }
 pub unsafe fn SetLayeredWindowAttributes(h: HWND, _: COLORREF, alpha: u8, _: u32) -> BOOL {
@@ -732,7 +771,7 @@ pub unsafe fn SetCursor(c: HCURSOR) -> HCURSOR {
 pub unsafe fn CreateIconIndirect(ii: *const ICONINFO) -> HICON {
     let ii = &*ii;
     let Some(Gdi::Dib { w, h, bits }) = gdi(ii.hbmColor) else { return null_mut() };
-    let img = cg_image(*bits, *w, *h, BGRA_STRAIGHT);
+    let img = cg_image(*bits, *w, *h, BGRA_PREMUL);
     if img.is_null() { return null_mut(); }
     let pt = if ii.fIcon != 0 { 18.0 } else { 24.0 };
     let k = pt / *w as f64;
@@ -759,22 +798,46 @@ pub unsafe fn ensure_app() {
     refresh_screens();
     // 화면 구성 변경 → 모든 최상위 창에 WM_DISPLAYCHANGE
     let block = block2::RcBlock::new(|_n: *mut AnyObject| {
+        let old = SCALE;
         refresh_screens();
+        RESCALE *= SCALE / old;
+        // 픽셀 자리가 같아도 배율이나 주 화면 높이가 바뀌면 실제 자리는 달라진다
+        for w in wins().clone() { if (*w).alive { apply_frame(&mut *w); } }
         for w in wins().clone() { if (*w).alive && !(*w).ns.is_null() { call(w as HWND, WM_DISPLAYCHANGE, 0, 0); } }
     });
+    // 로그아웃, 종료 등으로 앱이 끝날 때 → WM_ENDSESSION (저장할 기회)
+    let ending = block2::RcBlock::new(|_n: *mut AnyObject| {
+        for w in wins().clone() { if (*w).alive && !(*w).ns.is_null() { call(w as HWND, WM_ENDSESSION, 1, 0); } }
+    });
     let nc: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-    let _: *mut AnyObject = msg_send![nc, addObserverForName: ns_str("NSApplicationDidChangeScreenParametersNotification"),
-        object: null_mut::<AnyObject>(), queue: null_mut::<AnyObject>(), usingBlock: &*block];
-    std::mem::forget(block);
+    for (name, block) in [("NSApplicationDidChangeScreenParametersNotification", block), ("NSApplicationWillTerminateNotification", ending)] {
+        let _: *mut AnyObject = msg_send![nc, addObserverForName: ns_str(name),
+            object: null_mut::<AnyObject>(), queue: null_mut::<AnyObject>(), usingBlock: &*block];
+        std::mem::forget(block);
+    }
 }
 
 pub unsafe fn GetMessageW(_: *mut MSG, _: HWND, _: u32, _: u32) -> BOOL {
     if QUIT { return 0; }
     let app = ns_app();
+    let _: () = msg_send![app, setDelegate: app_delegate()];
     let _: () = msg_send![app, run];
     QUIT = true;
     0
 }
+
+/// 실행 중인 앱을 Finder나 Launchpad에서 다시 열었다. Windows에서 한 번 더 실행했을 때와 같은 메시지로 알린다
+unsafe extern "C-unwind" fn reopened(_: *mut AnyObject, _: Sel, _app: *mut AnyObject, _visible: Bool) -> Bool {
+    let toolbar = wins().iter().copied().find(|&w| (*w).alive && (*w).class == "InkboardToolbar");
+    if let Some(w) = toolbar { PostMessageW(w as HWND, crate::tray::WM_SHOW, 0, 0); }
+    Bool::NO
+}
+unsafe fn app_delegate() -> *mut AnyObject {
+    let mut b = ClassBuilder::new(c"InkboardApp", class!(NSObject)).expect("InkboardApp");
+    b.add_method(sel!(applicationShouldHandleReopen:hasVisibleWindows:), reopened as unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, Bool) -> Bool);
+    msg_send![b.register(), new]
+}
+
 pub unsafe fn TranslateMessage(_: *const MSG) -> BOOL { 1 }
 pub unsafe fn DispatchMessageW(_: *const MSG) -> LRESULT { 0 }
 pub unsafe fn PostQuitMessage(_: i32) {
@@ -787,12 +850,16 @@ pub unsafe fn PostQuitMessage(_: i32) {
     let _: () = msg_send![app, postEvent: ev, atStart: true];
 }
 
-/// 모달 대화상자를 띄우는 동안 우리 창들을 일반 높이로 내려 대화상자가 가려지지 않게 한다
+/// 모달 대화상자를 띄운다.
 pub unsafe fn with_modal<T>(f: impl FnOnce() -> T) -> T {
-    let list: Vec<(*mut AnyObject, isize)> = wins().iter().filter(|&&w| (*w).alive && !(*w).ns.is_null()).map(|&w| ((*w).ns, (*w).level)).collect();
-    for &(n, _) in &list { let _: () = msg_send![n, setLevel: 0isize]; }
+    let levels = || for &w in wins().iter() { if (*w).alive && !(*w).ns.is_null() { apply_level(&*w); } };
+    MODAL += 1;
+    levels();
     let r = f();
-    for &(n, l) in &list { let _: () = msg_send![n, setLevel: l]; }
+    MODAL -= 1;
+    levels();
+    // 대화상자가 떠 있을 때 받은 종료 요청은 대화상자만 닫는다. 앱도 이어서 끝나게 한다
+    if QUIT { PostQuitMessage(0); }
     r
 }
 
@@ -844,7 +911,7 @@ unsafe fn mouse(view: *mut AnyObject, ev: *mut AnyObject, kind: Ev) {
             call(h, WM_MOUSEMOVE, MK_LBUTTON, lp);
         }
         Ev::Up => {
-            if DRAG.take().is_some() { return; }
+            if (*std::ptr::addr_of_mut!(DRAG)).take().is_some() { return; }
             call(h, WM_LBUTTONUP, 0, lp);
         }
         Ev::Move | Ev::Cursor => {
@@ -922,13 +989,31 @@ unsafe fn view_class() -> &'static AnyClass {
 
 unsafe extern "C-unwind" fn p_can_key(this: *mut AnyObject, _: Sel) -> Bool {
     let h = by_ns(this);
-    Bool::new(win(h).map_or(false, |w| w.ex & WS_EX_NOACTIVATE == 0))
+    Bool::new(win(h).is_some_and(|w| w.ex & WS_EX_NOACTIVATE == 0))
+}
+unsafe extern "C-unwind" fn p_resign(this: *mut AnyObject, _: Sel) {
+    let _: () = msg_send![super(&*this, class!(NSPanel)), resignKeyWindow];
+    let h = by_ns(this);
+    if !h.is_null() { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), h, lost_keys); }
+}
+/// 앱이 활성화되는 동안 잠깐 물러났다가 바로 돌아오기도 하므로, 그 이벤트가 끝나고도 키 창이 아닐 때만 알린다
+extern "C" fn lost_keys(h: *mut c_void) {
+    unsafe {
+        let Some(w) = win(h as HWND) else { return };
+        let key: bool = msg_send![w.ns, isKeyWindow];
+        if key { return; }
+        // 다른 앱으로 옮겨 가도 입력기는 첫 응답자로 남는다
+        let first: *mut AnyObject = msg_send![w.ns, firstResponder];
+        edit_lost_focus(by_ns(first));
+        call(h as HWND, WM_KILLFOCUS, 0, 0);
+    }
 }
 unsafe fn panel_class() -> &'static AnyClass {
     static mut CLS: Option<&'static AnyClass> = None;
     if let Some(c) = CLS { return c; }
     let mut b = ClassBuilder::new(c"InkboardPanel", class!(NSPanel)).expect("InkboardPanel");
     b.add_method(sel!(canBecomeKeyWindow), p_can_key as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool);
+    b.add_method(sel!(resignKeyWindow), p_resign as unsafe extern "C-unwind" fn(*mut AnyObject, Sel));
     let c = b.register();
     CLS = Some(c);
     c
@@ -950,9 +1035,11 @@ unsafe extern "C-unwind" fn t_changed(this: *mut AnyObject, _: Sel) {
 }
 unsafe extern "C-unwind" fn t_resign(this: *mut AnyObject, _: Sel) -> Bool {
     let r: Bool = msg_send![super(&*this, class!(NSTextView)), resignFirstResponder];
-    let h = by_ns(this);
-    if let Some(w) = win(h) { PostMessageW(w.parent, WM_COMMAND, (0x0200usize << 16) | w.id as usize, h as LPARAM); }
+    if r.as_bool() { edit_lost_focus(by_ns(this)); }
     r
+}
+unsafe fn edit_lost_focus(h: HWND) {
+    if let Some(w) = win(h).filter(|w| w.edit) { PostMessageW(w.parent, WM_COMMAND, (0x0200usize << 16) | w.id as usize, h as LPARAM); }
 }
 unsafe fn text_class() -> &'static AnyClass {
     static mut CLS: Option<&'static AnyClass> = None;

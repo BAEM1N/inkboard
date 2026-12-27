@@ -1,5 +1,5 @@
-//! Export a fixed background plus ordered ink changes. The encoder owns its
-//! pixel buffers and font copies; it never accesses the live window state.
+//! 화면 캡처: PNG로 저장하고 클립보드에 넣는다. 녹화 중이면 배경 한 장과 획 순서로 GIF도 만든다.
+//! GIF는 다른 스레드에서 만든다. 필요한 그림과 글꼴을 넘겨받으므로 앱 상태를 건드리지 않는다.
 use crate::*;
 use std::{
     fs::{self, File, OpenOptions},
@@ -10,45 +10,41 @@ use std::{
 use tape::Edit;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-type Fonts = std::collections::HashMap<usize, fontdue::Font>;
+type Fonts = std::collections::HashMap<usize, text::Font>;
+
+/// 저장 중인 GIF
 pub struct Job {
-    worker: JoinHandle<std::result::Result<(), String>>,
+    worker: JoinHandle<std::result::Result<(), Failed>>,
     boundary: tape::Boundary,
     png: PathBuf,
-    card: Option<Pixmap>,
-    copied: bool,
+    card: Option<Surface>,
 }
 
+/// GIF를 만드는 데 필요한 것. 그동안 쪽을 넘기면 녹화가 새로 시작되므로, 다시 저장할 수 있게 실패하면 돌려받는다
+struct Work { to: PathBuf, bg: Pixmap, edits: Vec<Edit>, fonts: Fonts }
+/// 저장하지 못한 까닭과 하던 일
+type Failed = (String, Box<Work>);
+
+/// 같은 이름의 PNG나 GIF가 없는 경로
 pub fn destination(dir: &Path, stem: &str) -> PathBuf {
-    for i in 1.. {
-        let name = if i == 1 {
-            stem.to_owned()
-        } else {
-            format!("{stem} ({i})")
-        };
-        let path = dir.join(format!("{name}.png"));
-        if !path.exists() && !path.with_extension("gif").exists() {
-            return path;
-        }
-    }
-    unreachable!()
+    (1..)
+        .map(|i| dir.join(if i == 1 { format!("{stem}.png") } else { format!("{stem} ({i}).png") }))
+        .find(|p| !p.exists() && !p.with_extension("gif").exists())
+        .unwrap()
 }
 
+/// 새 파일을 만든다. 도중에 실패하면 쓰다 만 파일을 지운다.
 fn create(path: &Path, write: impl FnOnce(&mut BufWriter<File>) -> Result<()>) -> Result<()> {
-    let file = OpenOptions::new().create_new(true).write(true).open(path)?;
-    let mut out = BufWriter::new(file);
+    let mut out = BufWriter::new(OpenOptions::new().create_new(true).write(true).open(path)?);
     let result = write(&mut out).and_then(|_| Ok(out.flush()?));
     drop(out);
-    if result.is_err() {
-        let _ = fs::remove_file(path);
-    }
+    if result.is_err() { let _ = fs::remove_file(path); }
     result
 }
+
 fn png(path: &Path, img: &Pixmap) -> Result<()> {
     let mut pixels = img.data().to_vec();
-    for c in pixels.chunks_exact_mut(4) {
-        c.swap(0, 2);
-    }
+    for c in pixels.chunks_exact_mut(4) { c.swap(0, 2); }
     create(path, |out| {
         let mut enc = png::Encoder::new(out, img.width(), img.height());
         enc.set_color(png::ColorType::Rgba);
@@ -61,321 +57,222 @@ fn png(path: &Path, img: &Pixmap) -> Result<()> {
     })
 }
 
-fn draw(img: &mut Pixmap, s: &Shape, fonts: &Fonts) {
-    if s.tool == Tool::Text {
-        if let Some(font) = fonts.get(&s.font) {
-            text::draw_with_font(&mut img.as_mut(), s, Transform::identity(), font);
-        }
-    } else {
-        draw_shape(&mut img.as_mut(), s, Transform::identity());
+fn draw(img: &mut Pixmap, s: &Shape, fonts: &Fonts, t: Transform) {
+    let pm = &mut img.as_mut();
+    match fonts.get(&s.font) {
+        Some(font) if s.tool == Tool::Text => text::draw_with_font(pm, s, t, font),
+        _ if s.tool == Tool::Text => {}
+        _ => draw_shape(pm, s, t),
     }
 }
 
-// New recordings are append-only. Limit encoding to the new stroke instead of
-// copying and comparing two entire monitor buffers on every frame.
-fn bounds(image: &Pixmap, strokes: &[Shape]) -> Option<(usize, usize, usize, usize)> {
-    let (w, h) = (image.width() as usize, image.height() as usize);
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for s in strokes {
-        if s.tool == Tool::Text {
-            return Some((0, 0, w, h));
-        }
-        let pad = if s.tool == Tool::Arrow {
-            (s.width * 4.).max(16.)
-        } else {
-            0.
-        } + s.width
-            + 3.;
-        for &(x, y) in &s.pts {
-            x0 = x0.min((x - pad).floor() as usize);
-            y0 = y0.min((y - pad).floor() as usize);
-            x1 = x1.max(((x + pad).ceil() as usize).min(w));
-            y1 = y1.max(((y + pad).ceil() as usize).min(h));
-        }
-    }
-    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+/// 새 획이 칠해지는 부분. 프레임마다 화면 전체를 담지 않고 이 부분만 담는다.
+fn bounds(img: &Pixmap, strokes: &[Shape]) -> Option<RECT> {
+    let area = strokes.iter().fold(None, |r, s| join(r, Some(ink_area(s))))?;
+    clip(area, img.width() as i32, img.height() as i32)
 }
-fn frame(
-    image: &Pixmap,
-    (x0, y0, x1, y1): (usize, usize, usize, usize),
-    delay: u16,
-) -> gif::Frame<'static> {
-    let w = image.width() as usize;
+
+fn frame(img: &Pixmap, r: RECT) -> gif::Frame<'static> {
+    let (x0, y0, x1, y1) = (r.left as usize, r.top as usize, r.right as usize, r.bottom as usize);
     let mut rgb = Vec::with_capacity((x1 - x0) * (y1 - y0) * 3);
-    for row in image.data().chunks_exact(w * 4).take(y1).skip(y0) {
-        for p in row[x0 * 4..x1 * 4].chunks_exact(4) {
-            rgb.extend_from_slice(&[p[2], p[1], p[0]]);
-        }
+    for row in img.data().chunks_exact(img.width() as usize * 4).take(y1).skip(y0) {
+        for p in row[x0 * 4..x1 * 4].chunks_exact(4) { rgb.extend_from_slice(&[p[2], p[1], p[0]]); }
     }
     let mut f = gif::Frame::from_rgb_speed((x1 - x0) as u16, (y1 - y0) as u16, &rgb, 20);
-    f.left = x0 as u16;
-    f.top = y0 as u16;
-    f.delay = delay;
+    (f.left, f.top) = (x0 as u16, y0 as u16);
     f.dispose = gif::DisposalMethod::Keep;
     f
 }
 
-fn pair(path: &Path, bg: Pixmap, edits: &[Edit], fonts: &Fonts) -> Result<()> {
-    if edits.is_empty() {
-        return Err("빈 녹화".into());
-    }
+/// PNG와 GIF를 함께 저장한다. 하나라도 실패하면 둘 다 남기지 않는다.
+fn pair(path: &Path, mut img: Pixmap, edits: &[Edit], fonts: &Fonts) -> Result<()> {
+    if edits.is_empty() { return Err("빈 녹화".into()); }
     let gif = path.with_extension("gif");
-    let mut image = bg;
     create(&gif, |out| {
-        let mut encoder = gif::Encoder::new(
-            out,
-            image.width().try_into()?,
-            image.height().try_into()?,
-            &[],
-        )?;
+        let mut encoder = gif::Encoder::new(out, img.width().try_into()?, img.height().try_into()?, &[])?;
         encoder.set_repeat(gif::Repeat::Infinite)?;
+        let whole = RECT { left: 0, top: 0, right: img.width() as i32, bottom: img.height() as i32 };
+        let mut order = vec![];
+        let mut frames = vec![];
         for (i, e) in edits.iter().enumerate() {
-            let rect = if i == 0 {
-                (0, 0, image.width() as usize, image.height() as usize)
-            } else if let Some(rect) = bounds(&image, &e.insert) {
-                rect
+            // 뒤에 끼워 넣을 자리를 셀 때는 영역 밖의 획도 포함한다
+            let top = e.at == order.len();
+            order.splice(e.at..e.at, e.insert.iter().map(|s| (i, s)));
+            let Some(r) = (if i == 0 { Some(whole) } else { bounds(&img, &e.insert) }) else { continue };
+            frames.push((i, r, top));
+        }
+        let bg = frames.iter().any(|&(_, _, top)| !top).then(|| img.clone());
+        // 다음 장면이 언제 나오는지 알아야 보여 줄 시간이 정해지므로 한 장면씩 늦게 적는다
+        let mut last: Option<(gif::Frame, u64)> = None;
+        for &(i, r, top) in &frames {
+            let e = &edits[i];
+            let rect = tiny_skia::IntRect::from_ltrb(r.left, r.top, r.right, r.bottom).unwrap();
+            let before = (i > 0).then(|| img.clone_rect(rect).unwrap());
+            if top {
+                for s in &e.insert { draw(&mut img, s, fonts, Transform::identity()); }
             } else {
-                continue;
-            };
-            for s in &e.insert {
-                draw(&mut image, s, fonts);
+                // 형광펜이 두 번 칠해지지 않도록 이 부분만 배경부터 다시 그린다
+                let mut part = bg.as_ref().unwrap().clone_rect(rect).unwrap();
+                let t = Transform::from_translate(-r.left as f32, -r.top as f32);
+                for &(j, s) in &order {
+                    if j > i { continue; }
+                    let b = ink_area(s);
+                    if b.2 < r.left as f32 || b.0 > r.right as f32 || b.3 < r.top as f32 || b.1 > r.bottom as f32 { continue; }
+                    draw(&mut part, s, fonts, t);
+                }
+                let (stride, row) = (img.width() as usize * 4, part.width() as usize * 4);
+                for (y, line) in part.data().chunks_exact(row).enumerate() {
+                    let at = (r.top as usize + y) * stride + r.left as usize * 4;
+                    img.data_mut()[at..at + row].copy_from_slice(line);
+                }
             }
-            let delay = edits.get(i + 1).map_or(150, |next| {
-                (next.ms.saturating_sub(e.ms) / 10).clamp(5, 300) as u16
-            });
-            encoder.write_frame(&frame(&image, rect, delay))?;
+            // 도형의 범위만 걸치고 보이는 것은 그대로면 장면으로 치지 않는다
+            if before.is_some_and(|b| b.data() == img.clone_rect(rect).unwrap().data()) { continue; }
+            if let Some((mut f, ms)) = last.replace((frame(&img, r), e.ms)) {
+                f.delay = (e.ms.saturating_sub(ms) / 10).clamp(5, 300) as u16;
+                encoder.write_frame(&f)?;
+            }
+        }
+        if let Some((mut f, _)) = last {
+            f.delay = 150;
+            encoder.write_frame(&f)?;
         }
         encoder.into_inner()?;
         Ok(())
     })?;
-    if let Err(e) = png(path, &image) {
-        let _ = fs::remove_file(gif);
-        return Err(e);
-    }
-    Ok(())
+    png(path, &img).inspect_err(|_| { let _ = fs::remove_file(&gif); })
 }
 
+/// 다 만든 GIF를 마무리한다. `wait`이면 끝날 때까지 기다린다(앱을 끝낼 때).
 pub unsafe fn finish(a: &mut App, wait: bool) {
-    if !a
-        .export
-        .as_ref()
-        .is_some_and(|j| wait || j.worker.is_finished())
-    {
-        return;
-    }
-    let job = a.export.take().unwrap();
-    match job.worker.join() {
+    let Some(Job { worker, boundary, png, card }) = a.export.take_if(|j| wait || j.worker.is_finished()) else { return };
+    match worker.join() {
         Ok(Ok(())) => {
-            a.tape.accept(job.boundary);
+            a.tape.accept(boundary);
             if !wait {
-                if let Some(card) = job.card {
-                    toast::show(a, card, job.png);
-                }
-                a.flash(if job.copied {
-                    "PNG + GIF 저장 및 복사"
-                } else {
-                    "PNG + GIF 저장"
-                });
+                if let Some(card) = card { toast::show(a, card, png); }
+                a.show_saved();
             }
         }
-        result => warning(
-            a,
-            &format!(
-                "PNG와 GIF를 저장하지 못했습니다. 녹화 기록을 유지합니다.\n{}",
-                result.ok().and_then(|r| r.err()).unwrap_or_default()
-            ),
-        ),
+        Ok(Err((why, mut work))) if !wait => {
+            a.export_asking = true; // 묻는 동안에는 단축키로 새 캡처를 시작하지 않는다
+            let again = ask(a.toolbar, &format!("PNG와 GIF를 저장하지 못했습니다.\n{why}\n\n다시 저장할까요?"));
+            a.export_asking = false;
+            if again {
+                // 그사이 저장 폴더를 바꿨을 수 있다
+                let dir = capture_dir();
+                let _ = fs::create_dir_all(&dir);
+                work.to = destination(&dir, &png.file_stem().unwrap_or_default().to_string_lossy());
+                start(a, work, boundary, card);
+            }
+        }
+        result => {
+            let why = result.ok().and_then(|r| r.err()).map(|f| f.0).unwrap_or_default();
+            warn(a.toolbar, &format!("PNG와 GIF를 저장하지 못했습니다.\n{why}"));
+        }
     }
-    if !wait {
-        lesson::hud(a);
-    }
-}
-unsafe fn warning(a: &App, msg: &str) {
-    MessageBoxW(
-        a.toolbar,
-        wide(msg).as_ptr(),
-        wide("Inkboard 캡처").as_ptr(),
-        MB_ICONWARNING,
-    );
+    if !wait { lesson::hud(a); }
 }
 
+/// GIF를 따로 도는 스레드에서 만든다.
+unsafe fn start(a: &mut App, work: Box<Work>, boundary: tape::Boundary, card: Option<Surface>) {
+    let png = work.to.clone();
+    let worker = std::thread::Builder::new().name("inkboard-gif".into()).spawn(move || {
+        let done = pair(&work.to, work.bg.clone(), &work.edits, &work.fonts);
+        done.map_err(|e| (e.to_string(), work))
+    });
+    match worker {
+        Ok(worker) => {
+            a.export = Some(Job { worker, boundary, png, card });
+            lesson::hud(a);
+        }
+        Err(_) => warn(a.toolbar, "GIF 저장을 시작하지 못했습니다. 녹화는 계속됩니다."),
+    }
+}
+
+/// 판서 화면을 캡처한다. `select`면 저장할 부분을 끌어서 고르게 한다.
 pub unsafe fn capture(a: &mut App, select: bool) {
-    if a.region.is_some() {
-        return;
-    }
+    if a.region.is_some() { return; }
     finish(a, false);
-    if a.export.is_some() {
-        warning(
-            a,
-            "이전 GIF를 저장 중입니다. 저장이 끝난 뒤 다시 캡처하세요.",
-        );
-        return;
-    }
-    if a.drawing {
-        return;
-    }
+    if a.export_asking { return; }
+    if a.export.is_some() { return warn(a.toolbar, "이전 GIF를 저장 중입니다. 저장이 끝난 뒤 다시 캡처하세요."); }
+    a.settle();
     text::commit_text(a);
     pages::sync(a);
     if a.tape.playing.is_some() {
         a.tape.cancel_playback();
         a.redraw_all();
+        lesson::hud(a);
     }
     let recording = a.tape.recording.is_some();
-    if recording && !a.visible {
-        warning(a, "판서를 보이게 한 뒤 녹화 구간을 캡처하세요.");
-        return;
-    }
+    if recording && !a.visible { return warn(a.toolbar, "판서를 보이게 한 뒤 녹화 구간을 캡처하세요."); }
     let dir = capture_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        warning(a, "캡처 폴더를 만들 수 없습니다.");
-        return;
-    }
+    if fs::create_dir_all(&dir).is_err() { return warn(a.toolbar, "캡처 폴더를 만들 수 없습니다."); }
     let mut t: SYSTEMTIME = std::mem::zeroed();
     GetLocalTime(&mut t);
-    let stem = format!(
-        "{:04}-{:02}-{:02} {:02}{:02}{:02}",
-        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-    );
+    let stem = format!("{:04}-{:02}-{:02} {:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     let path = destination(&dir, &stem);
-    let (w, h) = (a.w, a.h);
-    let mut img = Pixmap::new(w as u32, h as u32).unwrap();
-    let r = a.monitors[a.mon_idx];
+    let Some(mut img) = Pixmap::new(a.w as u32, a.h as u32) else { return };
+
+    // 찍는 동안 우리 창을 감춘다. 녹화 중이면 판서를 뺀 배경이 필요해서 판서와 발표 효과도 감춘다
     close_fly(a);
     toast::hide(a);
     ShowWindow(a.toolbar, SW_HIDE);
-    let mut hidden = vec![];
-    if recording {
-        a.fx.hide();
-        for win in [a.lesson.hud] {
-            if IsWindowVisible(win) != 0 {
-                ShowWindow(win, SW_HIDE);
-                hidden.push(win);
-            }
-        }
-    }
+    let hud = recording && IsWindowVisible(a.lesson.hud) != 0;
+    if recording { a.fx.hide(); }
+    if hud { ShowWindow(a.lesson.hud, SW_HIDE); }
     let ok = if recording && a.board != Board::Transparent {
         img.fill(bg_color(a.board));
         true
     } else {
-        // Only clear the ink pixels. Hiding the overlay HWND would hide its owned windows.
-        let cleared = !recording || overlay_alpha(a, 0);
+        // 판서 창을 숨기면 그 위의 우리 창까지 사라지므로 투명하게만 만든다
+        let alpha = |a: &App, v| a.view.as_ref().is_some_and(|s| s.show(a.overlay, None, v, None));
+        let cleared = !recording || alpha(a, 0);
         Sleep(120);
-        let ok = cleared && screen(&mut img, r);
-        if recording && !overlay_alpha(a, 255) {
-            a.present();
-        }
+        let ok = cleared && screen(&mut img, a.monitors[a.mon_idx]);
+        if recording && !alpha(a, 255) { a.present(); }
         ok
     };
-    if !tray::toolbar_hidden() {
-        ShowWindow(a.toolbar, SW_SHOWNOACTIVATE);
-    }
-    for win in hidden {
-        ShowWindow(win, SW_SHOWNOACTIVATE);
-    }
+    if !a.toolbar_hidden { ShowWindow(a.toolbar, SW_SHOWNOACTIVATE); }
+    if hud { ShowWindow(a.lesson.hud, SW_SHOWNOACTIVATE); }
     if recording {
         presenter::command(a, 0);
-        tray::keep_top(a);
+        keep_top(a);
     }
-    if !ok {
-        warning(a, "화면을 읽지 못해 저장하지 않았습니다.");
-        return;
-    }
+    if !ok { return warn(a.toolbar, "화면을 읽지 못해 저장하지 않았습니다."); }
+
     let bg = recording.then(|| img.clone());
     if recording {
-        for s in &a.shapes {
-            draw_shape(&mut img.as_mut(), s, Transform::identity());
-        }
+        for s in &a.shapes { draw_shape(&mut img.as_mut(), s, Transform::identity()); }
     }
-    if select {
-        region::begin(a, img, bg, path);
-    } else {
-        save(a, img, bg, path, (0, 0));
-    }
+    if select { region::begin(a, img, bg, path); } else { save(a, img, bg, path, (0, 0)); }
 }
 
-pub unsafe fn save(
-    a: &mut App,
-    img: Pixmap,
-    bg: Option<Pixmap>,
-    path: PathBuf,
-    origin: (i32, i32),
-) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let copied = copy_to_clipboard(a.toolbar, img.data(), w, h);
-    let card = toast::make_card(img.data(), w, h, tb_scale(a.toolbar));
-    if let Some(background) = bg {
-        let (mut edits, boundary) = a.tape.checkpoint(&a.shapes);
-        // Translate only the exported copy. The next recording still uses monitor coordinates.
-        for s in edits.iter_mut().flat_map(|edit| &mut edit.insert) {
-            for (x, y) in &mut s.pts {
-                *x -= origin.0 as f32;
-                *y -= origin.1 as f32;
-            }
-        }
-        let mut fonts = Fonts::new();
-        for s in edits
-            .iter()
-            .flat_map(|e| &e.insert)
-            .filter(|s| s.tool == Tool::Text)
-        {
-            if !fonts.contains_key(&s.font) {
-                if let Some(f) = text::copy_font(s.font) {
-                    fonts.insert(s.font, f);
-                }
-            }
-        }
-        let dest = path.clone();
-        match std::thread::Builder::new()
-            .name("inkboard-gif".into())
-            .spawn(move || pair(&dest, background, &edits, &fonts).map_err(|e| e.to_string()))
-        {
-            Ok(worker) => {
-                a.export = Some(Job {
-                    worker,
-                    boundary,
-                    png: path,
-                    card,
-                    copied,
-                });
-                lesson::hud(a);
-            }
-            Err(_) => warning(a, "GIF 저장을 시작하지 못했습니다. 녹화는 계속됩니다."),
-        }
-    } else if png(&path, &img).is_ok() {
-        if let Some(card) = card {
-            toast::show(a, card, path);
-        }
-        a.flash(if copied {
-            "캡처 저장 + 클립보드 복사"
-        } else {
-            "캡처 저장됨"
-        });
-    } else {
-        warning(a, "PNG 저장에 실패했습니다.");
-    }
+/// 찍은 그림을 클립보드에 넣고 저장한다. `bg`가 있으면 GIF도 만든다. `origin`은 판서 화면에서 그림의 왼쪽 위 자리다.
+pub unsafe fn save(a: &mut App, img: Pixmap, bg: Option<Pixmap>, path: PathBuf, origin: (i32, i32)) {
+    let copy = |a: &App| copy_to_clipboard(a.toolbar, img.data(), img.width() as i32, img.height() as i32);
+    let copied = copy(a);
+    save_files(a, &img, bg, path, origin);
+    // 다른 프로그램이 잠시 쓰고 있었을 수 있어 한 번 더 해 본다
+    if !copied && !copy(a) { warn(a.toolbar, "캡처한 그림을 클립보드에 복사하지 못했습니다. 다른 프로그램이 클립보드를 쓰고 있습니다."); }
 }
 
-unsafe fn overlay_alpha(a: &App, alpha: u8) -> bool {
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: alpha,
-        AlphaFormat: AC_SRC_ALPHA as u8,
+unsafe fn save_files(a: &mut App, img: &Pixmap, bg: Option<Pixmap>, path: PathBuf, origin: (i32, i32)) {
+    let card = toast::make_card(img, tb_scale(a.toolbar));
+    let Some(bg) = bg else {
+        if png(&path, img).is_err() { return warn(a.toolbar, "PNG 저장에 실패했습니다."); }
+        if let Some(card) = card { toast::show(a, card, path); }
+        return a.show_saved();
     };
-    let src = POINT { x: 0, y: 0 };
-    let size = SIZE { cx: a.w, cy: a.h };
-    UpdateLayeredWindow(
-        a.overlay,
-        null_mut(),
-        null(),
-        &size,
-        a.mem_dc,
-        &src,
-        0,
-        &blend,
-        ULW_ALPHA,
-    ) != 0
+    let (mut edits, boundary) = a.tape.checkpoint(&a.shapes);
+    let mut fonts = Fonts::new();
+    for s in edits.iter_mut().flat_map(|e| &mut e.insert) {
+        for (x, y) in &mut s.pts { (*x, *y) = (*x - origin.0 as f32, *y - origin.1 as f32); }
+        if s.tool == Tool::Text { fonts.entry(s.font).or_insert_with(|| text::font(s.font)); }
+    }
+    start(a, Box::new(Work { to: path, bg, edits, fonts }), boundary, card);
 }
+
 #[cfg(target_os = "macos")]
 unsafe fn screen(img: &mut Pixmap, r: RECT) -> bool {
     match capture_screen(r) {
@@ -383,38 +280,16 @@ unsafe fn screen(img: &mut Pixmap, r: RECT) -> bool {
         _ => false,
     }
 }
+
 #[cfg(windows)]
 unsafe fn screen(img: &mut Pixmap, r: RECT) -> bool {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let sdc = GetDC(null_mut());
-    let mdc = CreateCompatibleDC(sdc);
-    let hbm = CreateCompatibleBitmap(sdc, w, h);
-    let old = SelectObject(mdc, hbm);
-    let ok = BitBlt(mdc, 0, 0, w, h, sdc, r.left, r.top, SRCCOPY | CAPTUREBLT) != 0;
-    SelectObject(mdc, old);
-    let mut bmi: BITMAPINFO = std::mem::zeroed();
-    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    let lines = GetDIBits(
-        mdc,
-        hbm,
-        0,
-        h as u32,
-        img.data_mut().as_mut_ptr() as _,
-        &mut bmi,
-        DIB_RGB_COLORS,
-    );
-    DeleteObject(hbm);
-    DeleteDC(mdc);
-    ReleaseDC(null_mut(), sdc);
-    for c in img.data_mut().chunks_exact_mut(4) {
-        c[3] = 255;
-    }
-    ok && lines == h
+    let Some(mut shot) = Surface::new(img.width() as i32, img.height() as i32) else { return false };
+    let dc = GetDC(null_mut());
+    let ok = BitBlt(shot.dc(), 0, 0, shot.w, shot.h, dc, r.left, r.top, SRCCOPY | CAPTUREBLT) != 0;
+    ReleaseDC(null_mut(), dc);
+    img.data_mut().copy_from_slice(shot.pixels());
+    for p in img.data_mut().chunks_exact_mut(4) { p[3] = 255; }
+    ok
 }
 
 #[cfg(test)]
@@ -422,19 +297,97 @@ mod tests {
     use super::*;
     use std::rc::Rc;
     fn ink(x: f32) -> Shape {
-        Shape {
-            tool: Tool::Line,
-            width: 6.,
-            color: [220, 60, 40],
-            pts: vec![(x, 6.), (x, 26.)],
-            font: 0,
-            text: String::new(),
-        }
+        Shape { tool: Tool::Line, width: 6., color: [220, 60, 40], pts: vec![(x, 6.), (x, 26.)], font: 0, text: String::new() }
     }
     fn canvas(w: u32, h: u32) -> Pixmap {
         let mut image = Pixmap::new(w, h).unwrap();
         image.fill(Color::WHITE);
         image
+    }
+    fn frames(path: &Path) -> Vec<(u16, Vec<u8>)> {
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut reader = options.read_info(File::open(path).unwrap()).unwrap();
+        let width = reader.width() as usize;
+        let mut pixels = vec![0; width * reader.height() as usize * 4];
+        let mut states = vec![];
+        while let Some(frame) = reader.read_next_frame().unwrap() {
+            assert!(frame.delay > 0);
+            let w = frame.width as usize;
+            for (y, row) in frame.buffer.chunks_exact(w * 4).enumerate() {
+                let j = ((frame.top as usize + y) * width + frame.left as usize) * 4;
+                pixels[j..j + w * 4].copy_from_slice(row);
+            }
+            states.push((frame.delay, pixels.clone()));
+        }
+        states
+    }
+    /// 저장하는 동안 쪽을 넘겨 녹화가 새로 시작됐어도, 실패한 GIF를 다시 저장하면 앞 쪽의 획이 들어간다
+    #[test]
+    fn a_failed_gif_can_be_saved_again_after_a_page_turn() {
+        let mut a = App::for_test(80, 40);
+        a.tape.start(&[]);
+        a.add_shape(ink(30.));
+        a.tape.pending = true;
+        let nowhere = config::dir().join("없는 폴더").join("다시 저장.png");
+        unsafe { save_files(&mut a, &canvas(80, 40), Some(canvas(80, 40)), nowhere, (0, 0)); }
+        a.tape.start(&[]);
+        let begun = a.tape.recording;
+        while !a.export.as_ref().unwrap().worker.is_finished() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        unsafe { finish(&mut a, false); } // 시험에서는 묻는 말에 예로 답한다
+        let png = a.export.as_ref().expect("다시 저장하는 중").png.clone();
+        unsafe { finish(&mut a, true); }
+        let shots = frames(&png.with_extension("gif"));
+        assert!(png.exists() && shots.len() == 2 && shots[0].1 != shots[1].1);
+        assert_eq!(a.tape.recording, begun, "새 쪽의 녹화는 그대로다");
+        for f in [png.clone(), png.with_extension("gif")] { fs::remove_file(f).unwrap(); }
+    }
+
+    fn render(name: &str, edits: &[Edit]) -> (Pixmap, Vec<(u16, Vec<u8>)>) {
+        fs::create_dir_all("target").unwrap();
+        let path = destination(Path::new("target"), &format!("{name}-{}", std::process::id()));
+        pair(&path, canvas(64, 32), edits, &Fonts::new()).unwrap();
+        let png = Pixmap::load_png(&path).unwrap();
+        let gif = path.with_extension("gif");
+        let states = frames(&gif);
+        fs::remove_file(gif).unwrap();
+        fs::remove_file(path).unwrap();
+        (png, states)
+    }
+    #[test]
+    fn changed_pen_stays_under_highlighter() {
+        let pen = Rc::new(Shape { tool: Tool::Pen, pts: vec![(20., 16.), (44., 16.)], ..ink(10.) });
+        let mark = Rc::new(Shape { tool: Tool::Highlighter, color: [245, 210, 40], width: 12., ..ink(32.) });
+        let mut live = [pen, mark];
+        let mut tape = tape::Tape::default();
+        tape.start(&live);
+        Rc::make_mut(&mut live[0]).color = [30, 60, 160];
+        tape.pending = true;
+        let (edits, _) = tape.checkpoint(&live);
+        let (png, states) = render("ink-overlap", &edits);
+        let mut expected = canvas(64, 32);
+        for s in &live { draw_shape(&mut expected.as_mut(), s, Transform::identity()); }
+        for p in expected.data_mut().chunks_exact_mut(4) { p.swap(0, 2); }
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[0].1[(16 * 64 + 24) * 4], 255);
+        assert!(states[0].1[(16 * 64 + 32) * 4 + 2] < 255);
+        assert!(png.data() == expected.data());
+        assert!(states[1].1 == png.data());
+    }
+    #[test]
+    fn cropped_delays_skip_outside_strokes() {
+        let mut edits = vec![Edit { ms: 0, at: 0, remove: 0, insert: vec![] }];
+        for (ms, at, x) in [(100, 0, 10.), (200, 0, 90.), (500, 1, 12.), (700, 3, 80.), (900, 4, -30.)] {
+            edits.push(Edit { ms, at, remove: 0, insert: vec![ink(x)] });
+        }
+        // 테두리는 모두 밖에 있고 범위만 걸친 사각형
+        let ring = Shape { tool: Tool::Rect, pts: vec![(-40., -40.), (140., 90.)], ..ink(0.) };
+        edits.push(Edit { ms: 1500, at: 5, remove: 0, insert: vec![ring] });
+        edits[3].insert[0].color = [30, 60, 160];
+        let (_, states) = render("ink-crop", &edits);
+        assert_eq!(states.iter().map(|s| s.0).collect::<Vec<_>>(), [10, 40, 150]);
+        assert_eq!(states[2].1[(15 * 64 + 10) * 4], 220);
+        assert_eq!(states[2].1[(15 * 64 + 14) * 4], 30);
     }
     #[test]
     fn export_segment() {
@@ -458,22 +411,8 @@ mod tests {
         assert_eq!(png.pixel(10, 15).unwrap().red(), 255);
         assert_eq!(png.pixel(40, 15).unwrap().red(), 220);
         let gif_path = path.with_extension("gif");
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let mut reader = options.read_info(File::open(&gif_path).unwrap()).unwrap();
-        let mut pixels = [0u8; 64 * 32 * 4];
-        let mut states = vec![];
-        while let Some(frame) = reader.read_next_frame().unwrap() {
-            assert!(frame.delay > 0);
-            let w = frame.width as usize;
-            for (y, row) in frame.buffer.chunks_exact(w * 4).enumerate() {
-                let j = ((frame.top as usize + y) * 64 + frame.left as usize) * 4;
-                pixels[j..j + w * 4].copy_from_slice(row);
-            }
-            states.push((pixels[(15 * 64 + 10) * 4], pixels[(15 * 64 + 40) * 4]));
-        }
+        let states: Vec<_> = frames(&gif_path).iter().map(|(_, p)| (p[(15 * 64 + 10) * 4], p[(15 * 64 + 40) * 4])).collect();
         assert_eq!(states, [(255, 255), (255, 220)]);
-        drop(reader);
         live.push(Rc::new(ink(50.)));
         tape.pending = true;
         tape.commit(&live);
@@ -544,7 +483,7 @@ mod tests {
             "",
         );
         add(Tool::Ellipse, vec![(190., 86.), (241., 138.)], 3., red, "");
-        let fonts = Fonts::from([(0, text::copy_font(0).unwrap())]);
+        let fonts = Fonts::from([(0, text::font(0))]);
         let p = destination(Path::new("target"), "inkboard-example");
         pair(&p, canvas(620, 300), &edits, &fonts).unwrap();
         println!("{}", p.display());

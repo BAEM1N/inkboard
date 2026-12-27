@@ -3,7 +3,7 @@
 
 #define AppName "Inkboard"
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #error 버전은 installer\build.ps1이 Cargo.toml에서 읽어 넘긴다
 #endif
 #define Stage "..\dist\stage"
 
@@ -22,7 +22,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.19041
 OutputDir=..\dist
 OutputBaseFilename=Inkboard_Setup_{#AppVersion}
 SetupIconFile=..\assets\inkboard.ico
@@ -33,7 +33,7 @@ SolidCompression=yes
 WizardStyle=modern
 ; 실행 중이면 닫고 설치/제거
 CloseApplications=force
-AppMutex=Local\InkboardSingleInstance
+AppMutex=Local\InkboardSingleInstance,Local\InkboardPdfViewer
 
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
@@ -47,13 +47,18 @@ Name: "startup"; Description: "Windows 시작 시 Inkboard 자동 실행"; Group
 Source: "{#Stage}\Inkboard.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+; 다시 설치하면서 체크를 푼 바로가기는 지운다
+Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Tasks: not desktopicon
+
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\Inkboard.exe"
 Name: "{group}\{#AppName} 제거"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Inkboard.exe"; Tasks: desktopicon
 
 [Registry]
-; 시작 시 자동 실행
+; 시작 시 자동 실행. 다시 설치하면서 체크를 풀면 끈다
+Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Inkboard"; Flags: deletevalue; Tasks: not startup
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Inkboard"; ValueData: """{app}\Inkboard.exe"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]

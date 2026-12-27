@@ -4,6 +4,7 @@ use super::types::*;
 use super::win::*;
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
@@ -44,6 +45,7 @@ struct State {
     buffer: *mut c_void,
     generation: u64,
     shown: Option<(u64, RECT)>,
+    /// 받고 있는 디스플레이. 0이면 멈춘 상태
     display: u32,
     exclude: Vec<isize>,
     session: u64,
@@ -59,19 +61,20 @@ pub fn screen_access() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() || { CGRequestScreenCaptureAccess(); false } }
 }
 
-/// 판서 모니터(픽셀 좌표) 캡처를 시작한다. 첫 화면은 조금 뒤에 온다.
+/// 판서 모니터(픽셀 좌표) 캡처를 시작한다. 이미 그 화면을 받고 있으면 그대로 둔다. 첫 화면은 조금 뒤에 온다.
 /// Inkboard 창은 모두 빼고(확대 창이 자기 자신을 다시 확대하지 않게), include 창(판서 레이어)만 넣는다
 pub unsafe fn zoom_start(monitor: RECT, include: &[HWND]) -> bool {
     if !screen_access() { return false; }
-    zoom_stop();
     let Some(display) = display_id(monitor) else { return false };
+    if st().display == display { return true; }
+    zoom_stop();
     let s = st();
     s.session += 1;
     s.display = display;
     s.exclude = include.iter().filter_map(|&h| win(h).filter(|w| !w.ns.is_null()).map(|w| { let n: isize = msg_send![w.ns, windowNumber]; n })).collect();
     let session = s.session;
-    let block = block2::RcBlock::new(move |content: *mut AnyObject, _err: *mut AnyObject| {
-        if content.is_null() { return; }
+    let block = block2::RcBlock::new(move |content: *mut AnyObject, err: *mut AnyObject| {
+        if content.is_null() || !err.is_null() { return start_failed(session); }
         let _: *mut AnyObject = msg_send![content, retain];
         let ctx = Box::into_raw(Box::new((session, content)));
         dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), ctx as *mut c_void, got_content);
@@ -81,16 +84,29 @@ pub unsafe fn zoom_start(monitor: RECT, include: &[HWND]) -> bool {
     true
 }
 
+fn start_failed(session: u64) {
+    extern "C" fn failed(ctx: *mut c_void) {
+        unsafe {
+            let session = *Box::from_raw(ctx as *mut u64);
+            if session == st().session { zoom_stop(); }
+        }
+    }
+    unsafe { dispatch_async_f(std::ptr::addr_of!(_dispatch_main_q), Box::into_raw(Box::new(session)) as _, failed); }
+}
+
+/// 화면 받기를 시작하지 못했는지
+pub unsafe fn zoom_failed() -> bool { st().display == 0 }
+
 extern "C" fn got_content(ctx: *mut c_void) {
     unsafe {
         let (session, content) = *Box::from_raw(ctx as *mut (u64, *mut AnyObject));
         let s = st();
-        if session == s.session && s.stream.is_null() { start_stream(content); }
+        if session == s.session && s.stream.is_null() && !start_stream(content) { zoom_stop(); }
         let _: () = msg_send![content, release];
     }
 }
 
-unsafe fn start_stream(content: *mut AnyObject) {
+unsafe fn start_stream(content: *mut AnyObject) -> bool {
     let s = st();
     let displays: *mut AnyObject = msg_send![content, displays];
     let n: usize = msg_send![displays, count];
@@ -100,7 +116,7 @@ unsafe fn start_stream(content: *mut AnyObject) {
         let id: u32 = msg_send![d, displayID];
         if id == s.display { display = d; }
     }
-    if display.is_null() { return; }
+    if display.is_null() { return false; }
     let windows: *mut AnyObject = msg_send![content, windows];
     let n: usize = msg_send![windows, count];
     let keep: *mut AnyObject = msg_send![class!(NSMutableArray), array];
@@ -129,13 +145,20 @@ unsafe fn start_stream(content: *mut AnyObject) {
     let _: () = msg_send![cfg, setQueueDepth: 4isize];
     let stream: *mut AnyObject = msg_send![class!(SCStream), alloc];
     let stream: *mut AnyObject = msg_send![stream, initWithFilter: filter, configuration: cfg, delegate: null_mut::<AnyObject>()];
+    let _: () = msg_send![filter, release];
+    let _: () = msg_send![cfg, release];
+    if stream.is_null() { return false; }
     let mut err: *mut AnyObject = null_mut();
     let q = std::ptr::addr_of!(_dispatch_main_q) as *mut AnyObject;
     let ok: bool = msg_send![stream, addStreamOutput: output(), type: 0isize, sampleHandlerQueue: q, error: &mut err];
-    if !ok { return; }
-    let done = block2::RcBlock::new(|_e: *mut AnyObject| {});
-    let _: () = msg_send![stream, startCaptureWithCompletionHandler: &*done];
+    if !ok { let _: () = msg_send![stream, release]; return false; }
+    let session = s.session;
+    let done = block2::RcBlock::new(move |err: *mut AnyObject| {
+        if !err.is_null() { start_failed(session); }
+    });
     s.stream = stream;
+    let _: () = msg_send![stream, startCaptureWithCompletionHandler: &*done];
+    true
 }
 
 pub unsafe fn zoom_stop() {
@@ -148,15 +171,19 @@ pub unsafe fn zoom_stop() {
         s.stream = null_mut();
     }
     if !s.buffer.is_null() { CVPixelBufferRelease(s.buffer); s.buffer = null_mut(); }
+    s.display = 0;
     s.shown = None;
 }
 
-unsafe extern "C-unwind" fn on_sample(_: *mut AnyObject, _: Sel, _stream: *mut AnyObject, sb: *mut c_void, kind: isize) {
+/// 확대 창을 감췄다가 다시 보일 때. 화면이 그대로여도 그림을 다시 내준다
+pub unsafe fn zoom_refresh() { st().shown = None; }
+
+unsafe extern "C-unwind" fn on_sample(_: *mut AnyObject, _: Sel, stream: *mut AnyObject, sb: *mut c_void, kind: isize) {
     if kind != 0 || sb.is_null() { return; }
     let pb = CMSampleBufferGetImageBuffer(sb);
     if pb.is_null() { return; }
     let s = st();
-    if s.stream.is_null() { return; }
+    if stream != s.stream { return; }
     CVPixelBufferRetain(pb);
     if !s.buffer.is_null() { CVPixelBufferRelease(s.buffer); }
     s.buffer = pb;
@@ -175,24 +202,33 @@ unsafe fn output() -> *mut AnyObject {
     OUT
 }
 
-/// 모니터의 최신 화면에서 src(픽셀, 절대 좌표) 부분을 잘라 낸다. 화면도 범위도 그대로면 None
-pub unsafe fn zoom_crop(src: RECT, monitor: RECT) -> Option<*mut CGImage> {
+/// 커서 기준으로 원본을 잘라 낸다. 정수 픽셀로 넓힌 만큼 그림도 창 밖까지 그린다.
+pub unsafe fn zoom_crop(win: RECT, monitor: RECT, p: POINT, z: f32) -> Option<(Option<*mut CGImage>, NSRect)> {
     let s = st();
-    if s.buffer.is_null() || s.shown == Some((s.generation, src)) { return None; }
+    if s.buffer.is_null() { return None; }
     let pb = s.buffer;
+    let axis = |start, end, cursor: i32, origin: i32, size: i32, pixels: usize| {
+        let k = pixels as f64 / size as f64;
+        let at = |v: i32| ((cursor - origin) as f64 + (v - cursor) as f64 / z as f64) * k;
+        let a = at(start);
+        let (l, r) = (a.floor() as i32, at(end).ceil().min(pixels as f64) as i32);
+        let step = z as f64 / k / scale();
+        (l, r, (l as f64 - a) * step, (r - l) as f64 * step)
+    };
+    let (left, right, x, width) = axis(win.left, win.right, p.x, monitor.left, monitor.right - monitor.left, CVPixelBufferGetWidth(pb));
+    let (top, bottom, y, height) = axis(win.top, win.bottom, p.y, monitor.top, monitor.bottom - monitor.top, CVPixelBufferGetHeight(pb));
+    let src = RECT { left, top, right, bottom };
+    let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+    if s.shown == Some((s.generation, src)) { return Some((None, frame)); }
     if CVPixelBufferLockBaseAddress(pb, 1) != 0 { return None; }
-    let (bw, bh, bpr) = (CVPixelBufferGetWidth(pb) as f64, CVPixelBufferGetHeight(pb) as f64, CVPixelBufferGetBytesPerRow(pb));
+    let bpr = CVPixelBufferGetBytesPerRow(pb);
     let base = CVPixelBufferGetBaseAddress(pb);
-    let (mw, mh) = ((monitor.right - monitor.left) as f64, (monitor.bottom - monitor.top) as f64);
-    let fx = |x: i32| (((x - monitor.left) as f64 / mw) * bw).round().clamp(0.0, bw) as usize;
-    let fy = |y: i32| (((y - monitor.top) as f64 / mh) * bh).round().clamp(0.0, bh) as usize;
-    let (l, t, r, b) = (fx(src.left), fy(src.top), fx(src.right), fy(src.bottom));
-    let (w, h) = (r.saturating_sub(l), b.saturating_sub(t));
+    let (w, h) = ((right - left) as usize, (bottom - top) as usize);
     let mut img = null_mut();
     if !base.is_null() && w > 0 && h > 0 {
         let mut data = vec![0u8; w * h * 4].into_boxed_slice();
         for y in 0..h {
-            let row = base.add((t + y) * bpr + l * 4);
+            let row = base.add((top as usize + y) * bpr + left as usize * 4);
             std::ptr::copy_nonoverlapping(row, data.as_mut_ptr().add(y * w * 4), w * 4);
         }
         let len = data.len();
@@ -202,15 +238,16 @@ pub unsafe fn zoom_crop(src: RECT, monitor: RECT) -> Option<*mut CGImage> {
         CGDataProviderRelease(prov);
     }
     CVPixelBufferUnlockBaseAddress(pb, 1);
+    if img.is_null() { return None; }
     s.shown = Some((s.generation, src));
-    (!img.is_null()).then_some(img)
+    Some((Some(img), frame))
 }
 extern "C" fn free_data(_: *mut c_void, data: *const c_void, len: usize) {
     unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(data as *mut u8, len))); }
 }
 
 /// 픽셀 좌표 모니터 → CGDirectDisplayID
-unsafe fn display_id(monitor: RECT) -> Option<u32> {
+pub unsafe fn display_id(monitor: RECT) -> Option<u32> {
     let arr: *mut AnyObject = msg_send![class!(NSScreen), screens];
     let n: usize = msg_send![arr, count];
     for i in 0..n {

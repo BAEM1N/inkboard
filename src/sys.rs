@@ -16,6 +16,9 @@ pub use windows_sys::Win32::{
 #[cfg(target_os = "macos")]
 pub use crate::mac::*;
 
+#[cfg(windows)]
+pub use windows_sys::core::BOOL;
+
 /// 탐색기(Windows) 또는 Finder(macOS)로 열기
 #[cfg(windows)]
 pub fn open_path(p: &std::path::Path) { let _ = std::process::Command::new("explorer").arg(p).spawn(); }

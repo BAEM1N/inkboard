@@ -34,6 +34,16 @@ Special thanks to PlemolJP (https://github.com/yuru7/PlemolJP). Monoplex began
 as a fork of its generate script, and this repository's history still starts
 there. hapchija has since been rewritten and carries no PlemolJP code.
 
+## Inkboard UI
+
+InkboardUI-Medium.ttf is a subset of IBM Plex Sans KR Medium with the characters
+the settings panel needs. ui-font.py builds it. It is renamed because "Plex" is a
+Reserved Font Name.
+
+- Copyright 2018 IBM Corp. All rights reserved.
+  Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+  https://github.com/IBM/plex/
+
 ## SIL Open Font License
 
 Version 1.1 - 26 February 2007

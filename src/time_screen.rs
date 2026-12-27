@@ -1,4 +1,4 @@
-//! Full-monitor clock and countdown. Use monotonic time for the timer, UTC+9 for the clock.
+//! 화면 전체를 덮는 시계와 카운트다운. 남은 시간은 PC 시계가 바뀌어도 흔들리지 않게 재고, 시계는 한국 시간이다.
 use crate::*;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -115,14 +115,13 @@ impl TimeScreen {
             }
             Action::Start => {
                 self.focus = None;
-                if self.since.is_some() {
-                    self.left = self.remaining();
-                    self.since = None;
-                } else if self.preset > 0 {
+                self.left = self.remaining();
+                // 닫아 둔 사이에 끝났으면 멈추는 것이 아니라 처음부터 다시 잰다
+                if self.since.take().is_none() || self.left.is_zero() {
                     if self.left.is_zero() {
                         self.reset();
                     }
-                    self.since = Some(Instant::now());
+                    self.since = (self.preset > 0).then(Instant::now);
                 }
             }
             Action::Reset => self.reset(),
@@ -135,32 +134,90 @@ impl TimeScreen {
             .find(|(r, _)| x >= r.left() && x < r.right() && y >= r.top() && y < r.bottom())
             .map(|p| p.1)
     }
-    unsafe fn create(&mut self) {
-        if !self.hwnd.is_null() {
-            return;
+    /// 글자 없이 숫자와 아이콘만 그린다.
+    fn draw(&mut self, w: f32, h: f32, secs: u64, value: &str) -> Pixmap {
+        let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
+        pix.fill(bgra([15, 19, 27], 255));
+        let mut pm = pix.as_mut();
+        let scale = (w / 1100.).min(h / 760.);
+        let (x, y) = (w * 0.5, h * 0.5);
+        let normal = [235, 239, 247];
+        let muted = [162, 175, 199];
+        let blue = [157, 184, 255];
+        let panel = [35, 43, 57];
+        self.hits.clear();
+        if !self.timer() {
+            text::draw_str_center(&mut pm, value, x, y, 230. * scale, normal);
+            return pix;
         }
-        let class = wide("InkboardTime");
-        let inst = GetModuleHandleW(null());
-        let mut wc: WNDCLASSW = std::mem::zeroed();
-        wc.lpfnWndProc = Some(proc);
-        wc.hInstance = inst;
-        wc.lpszClassName = class.as_ptr();
-        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
-        RegisterClassW(&wc);
-        self.hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-            class.as_ptr(),
-            wide("Inkboard · 시계와 타이머").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            1,
-            1,
-            null_mut(),
-            null_mut(),
-            inst,
-            null(),
+        let hits = &mut self.hits;
+        let mut button = |pm: &mut PixmapMut, act, cx: f32, cy: f32, bw: f32, bh: f32, bg| {
+            let (bw, bh) = (bw * scale, bh * scale);
+            let r = Rect::from_xywh(cx - bw / 2., cy - bh / 2., bw, bh).unwrap();
+            fill(pm, rrect(r.left(), r.top(), bw, bh, 12. * scale), bgra(bg, 255));
+            hits.push((r, act));
+        };
+        let running = self.since.is_some();
+        let ended = secs == 0 && self.preset > 0;
+        let editing = !running && !ended && (self.focus.is_some() || secs == self.preset as u64);
+        let by = y + 265. * scale;
+        if editing {
+            let cy = y - 40. * scale;
+            for (dx, act, step, n) in [
+                (-223., Action::Minutes, 60, self.preset / 60),
+                (223., Action::Seconds, 1, self.preset % 60),
+            ] {
+                let cx = x + dx * scale;
+                let selected = self.focus == Some(act);
+                button(&mut pm, act, cx, cy, 378., 200., if selected { [30, 54, 94] } else { panel });
+                text::draw_str_center(
+                    &mut pm,
+                    &format!("{n:02}"),
+                    cx,
+                    cy,
+                    if n > 99 { 163. } else { 184. } * scale,
+                    if selected { blue } else { normal },
+                );
+                for sign in [-1, 1] {
+                    let (bx, sy) = (cx + sign as f32 * 68. * scale, cy + 153. * scale);
+                    button(&mut pm, Action::Adjust(step * sign), bx, sy, 120., 62., panel);
+                    let mark = if sign == 1 { "+" } else { "−" };
+                    text::draw_str_center(&mut pm, mark, bx, sy, 36. * scale, normal);
+                }
+            }
+            text::draw_str_center(&mut pm, ":", x, cy, 86. * scale, muted);
+            let on = self.preset > 0;
+            button(&mut pm, Action::Start, x, by, 302., 82., if on { blue } else { panel });
+            icon(&mut pm, lucide("play"), if on { "#0f131b" } else { "#a2afc7" }, x, by, 40. * scale);
+            return pix;
+        }
+        text::draw_str_center(
+            &mut pm,
+            value,
+            x,
+            y,
+            if secs >= 6000 { 229. } else { 276. } * scale,
+            if ended {
+                [255, 132, 119]
+            } else if running {
+                normal
+            } else {
+                muted
+            },
         );
+        if !running && !ended {
+            for (dx, act, name) in [(-52., Action::Start, "play"), (52., Action::Reset, "reset")] {
+                let cx = x + dx * scale;
+                button(&mut pm, act, cx, by, 88., 72., panel);
+                icon(&mut pm, lucide(name), "#ebeff7", cx, by, 32. * scale);
+            }
+        }
+        // 화면 아무 곳이나: 가는 중이면 멈춤, 멈췄으면 계속, 끝났으면 시간 설정으로
+        hits.push((
+            Rect::from_xywh(0., 0., w, h).unwrap(),
+            if ended { Action::Reset } else { Action::Start },
+        ));
+        pix
     }
     unsafe fn paint(&mut self, m: RECT, force: bool) {
         if !self.open() {
@@ -184,186 +241,7 @@ impl TimeScreen {
             return;
         }
         self.last = value.clone();
-        let mut pix = Pixmap::new(w as u32, h as u32).unwrap();
-        pix.fill(bgra([15, 19, 27], 255));
-        let mut pm = pix.as_mut();
-        let scale = (w / 1100.).min(h / 760.);
-        let x = w * 0.5;
-        let y = h * 0.5;
-        let normal = [235, 239, 247];
-        let muted = [162, 175, 199];
-        let blue = [157, 184, 255];
-        let panel = [35, 43, 57];
-        self.hits.clear();
-        let mut button = |pm: &mut PixmapMut,
-                          act: Action,
-                          cx: f32,
-                          cy: f32,
-                          bw: f32,
-                          bh: f32,
-                          label: &str,
-                          fg,
-                          bg,
-                          px: f32| {
-            let r = Rect::from_xywh(
-                cx - bw * scale / 2.,
-                cy - bh * scale / 2.,
-                bw * scale,
-                bh * scale,
-            )
-            .unwrap();
-            fill(
-                pm,
-                rrect(r.left(), r.top(), r.width(), r.height(), 12. * scale),
-                bgra(bg, 255),
-            );
-            text::draw_str_center(pm, label, cx, cy, px * scale, fg);
-            self.hits.push((r, act));
-        };
-        let timer = self.mode == Mode::Timer;
-        for (i, action, label, on) in [
-            (-1., Action::Clock, "현재 시간", !timer),
-            (1., Action::Timer, "타이머", timer),
-        ] {
-            button(
-                &mut pm,
-                action,
-                x + i * 82. * scale,
-                72. * scale,
-                154.,
-                54.,
-                label,
-                if on { [15, 19, 27] } else { normal },
-                if on { blue } else { panel },
-                21.,
-            );
-        }
-        button(
-            &mut pm,
-            Action::Close,
-            w - 119. * scale,
-            72. * scale,
-            124.,
-            54.,
-            "닫기  Esc",
-            normal,
-            panel,
-            19.,
-        );
-        if !timer {
-            text::draw_str_center(
-                &mut pm,
-                "한국 표준시   KST",
-                x,
-                y - 156. * scale,
-                28. * scale,
-                blue,
-            );
-            text::draw_str_center(&mut pm, &value, x, y + 12. * scale, 185. * scale, normal);
-            text::draw_str_center(
-                &mut pm,
-                "시계 버튼을 한 번 더 누르면 타이머로 전환됩니다",
-                x,
-                h - 92. * scale,
-                20. * scale,
-                muted,
-            );
-        } else {
-            let running = self.since.is_some();
-            let editing = !running && (self.focus.is_some() || secs == self.preset as u64);
-            let ended = secs == 0 && self.preset > 0;
-            let status = if ended {
-                "시간 종료"
-            } else if running {
-                "남은 시간"
-            } else if editing {
-                "분과 초를 선택해 시간을 설정하세요"
-            } else {
-                "일시정지"
-            };
-            let colour = if ended { [255, 132, 119] } else { blue };
-            text::draw_str_center(&mut pm, status, x, y - 215. * scale, 25. * scale, colour);
-            let cy = y - 20. * scale;
-            if editing {
-                for (dx, act, step, n, unit) in [
-                    (-223., Action::Minutes, 60, self.preset / 60, "분"),
-                    (223., Action::Seconds, 1, self.preset % 60, "초"),
-                ] {
-                    let cx = x + dx * scale;
-                    let selected = self.focus == Some(act);
-                    button(
-                        &mut pm,
-                        act,
-                        cx,
-                        cy,
-                        378.,
-                        200.,
-                        &format!("{n:02}"),
-                        if selected { blue } else { normal },
-                        if selected { [30, 54, 94] } else { panel },
-                        if n > 99 { 163. } else { 184. },
-                    );
-                    text::draw_str_center(&mut pm, unit, cx, cy - 142. * scale, 26. * scale, muted);
-                    for sign in [-1, 1] {
-                        button(
-                            &mut pm,
-                            Action::Adjust(step * sign),
-                            cx + sign as f32 * 68. * scale,
-                            cy + 153. * scale,
-                            120.,
-                            62.,
-                            if sign == 1 { "+" } else { "−" },
-                            normal,
-                            panel,
-                            36.,
-                        );
-                    }
-                }
-                text::draw_str_center(&mut pm, ":", x, cy, 86. * scale, muted);
-            } else {
-                text::draw_str_center(
-                    &mut pm,
-                    &value,
-                    x,
-                    cy,
-                    if secs >= 6000 { 229. } else { 276. } * scale,
-                    if ended { colour } else { normal },
-                );
-            }
-            let start = if running {
-                "일시정지"
-            } else if ended {
-                "다시 시작"
-            } else if !editing {
-                "계속"
-            } else {
-                "시작"
-            };
-            button(
-                &mut pm,
-                Action::Start,
-                x - 80. * scale,
-                y + 265. * scale,
-                302.,
-                82.,
-                start,
-                [15, 19, 27],
-                if self.preset > 0 { blue } else { muted },
-                30.,
-            );
-            button(
-                &mut pm,
-                Action::Reset,
-                x + 160. * scale,
-                y + 265. * scale,
-                146.,
-                82.,
-                "초기화",
-                normal,
-                panel,
-                22.,
-            );
-        }
+        let pix = self.draw(w, h, secs, &value);
         upload(
             self.hwnd,
             &pix,
@@ -376,6 +254,10 @@ impl TimeScreen {
 }
 pub unsafe fn tick(a: &mut App) {
     a.time.paint(a.monitors[a.mon_idx], false);
+}
+/// 판서 화면이 바뀌면 그 화면으로 따라간다.
+pub unsafe fn follow(a: &mut App) {
+    a.time.paint(a.monitors[a.mon_idx], true);
 }
 pub unsafe fn command(a: &mut App, id: i32) {
     let timer = a.time.timer();
@@ -394,14 +276,14 @@ pub unsafe fn command(a: &mut App, id: i32) {
 }
 unsafe fn apply(a: &mut App, action: Action) {
     close_fly(a);
+    a.settle();
     let was = a.time.open();
-    if a.drawing {
-        return;
-    }
     if !was && action != Action::Close {
         text::commit_text(a);
         presenter::command(a, 22);
-        a.time.create();
+        if a.time.hwnd.is_null() {
+            a.time.hwnd = window::create("InkboardTime", "Inkboard · 시계와 타이머", proc, IDC_ARROW, LAYER, a.overlay);
+        }
         if a.time.hwnd.is_null() {
             return;
         }
@@ -416,35 +298,33 @@ unsafe fn apply(a: &mut App, action: Action) {
     if a.time.open() {
         a.time.paint(a.monitors[a.mon_idx], true);
         if !was {
+            take_keys();
             ShowWindow(a.time.hwnd, SW_SHOW);
             SetForegroundWindow(a.time.hwnd);
         }
         SetFocus(a.time.hwnd);
-        if !tray::toolbar_hidden() {
-            SetWindowPos(
-                a.toolbar,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
+        keep_top(a);
     } else if was {
         ShowWindow(a.time.hwnd, SW_HIDE);
-        tray::keep_top(a);
+        give_back_keys();
+        keep_top(a);
+        pages::sync(a);
     }
     a.refresh_toolbar();
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if !matches!(msg, WM_CLOSE | WM_LBUTTONDOWN | WM_KEYDOWN | WM_SETCURSOR) {
+    if !has_app() || !matches!(msg, WM_CLOSE | WM_LBUTTONDOWN | WM_KEYDOWN | WM_SETCURSOR | WM_ACTIVATE) {
         return DefWindowProcW(hwnd, msg, w, l);
     }
     let a = app();
     let state = &mut a.time;
     match msg {
         WM_CLOSE => apply(a, Action::Close),
+        // 활성 창이 되면 Windows가 툴바보다 위로 올린다
+        WM_ACTIVATE => {
+            if w & 0xffff != 0 { keep_top(a); }
+            return DefWindowProcW(hwnd, msg, w, l);
+        }
         WM_SETCURSOR => {
             let mut p: POINT = std::mem::zeroed();
             GetCursorPos(&mut p);
@@ -541,8 +421,41 @@ mod tests {
         assert_eq!(rounded(t.left), 749);
         t.act(Action::Reset);
         assert_eq!(rounded(t.left), 754);
+        // 닫아 둔 사이에 끝났으면 한 번에 다시 시작한다
+        t.act(Action::Start);
+        t.since = Some(Instant::now() - Duration::from_secs(800));
+        t.act(Action::Start);
+        assert!(t.since.is_some() && rounded(t.remaining()) == 754);
         t.set(0);
         t.act(Action::Start);
         assert!(t.since.is_none());
+    }
+    #[test]
+    fn screens() {
+        let mut t = TimeScreen::new();
+        let dir = std::env::var("INKBOARD_SHOTS").ok();
+        let shot = |t: &mut TimeScreen, name: &str, value: &str| {
+            let secs = rounded(t.remaining());
+            let mut pix = t.draw(1280., 720., secs, value);
+            for p in pix.data_mut().chunks_exact_mut(4) { p.swap(0, 2); }
+            if let Some(d) = &dir { pix.save_png(format!("{d}/{name}.png")).unwrap(); }
+        };
+        t.act(Action::Clock);
+        shot(&mut t, "clock", "11:20:35");
+        assert!(t.hits.is_empty());
+        t.act(Action::Timer);
+        shot(&mut t, "set", "05:00");
+        assert_eq!(t.find(640., 611.), Some(Action::Start));
+        t.act(Action::Start);
+        assert!(t.since.is_some());
+        shot(&mut t, "run", "04:59");
+        assert_eq!(t.find(10., 10.), Some(Action::Start));
+        t.since = Some(Instant::now() - Duration::from_secs(5));
+        t.act(Action::Start);
+        shot(&mut t, "pause", "04:55");
+        assert_eq!(t.find(689., 611.), Some(Action::Reset));
+        t.left = Duration::ZERO;
+        shot(&mut t, "end", "00:00");
+        assert_eq!(t.find(10., 10.), Some(Action::Reset));
     }
 }

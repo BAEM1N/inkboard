@@ -1,4 +1,4 @@
-//! Conservative recognition for a single pen stroke.
+//! 도형 자동 보정: 한 획이 직선, 사각형, 원과 충분히 비슷할 때만 바꾼다.
 use crate::*;
 type Pt = (f32, f32);
 fn dist(a: Pt, b: Pt) -> f32 {

@@ -1,16 +1,22 @@
+//! 수업용 부가 기능: 도형 보정, 판서 녹화와 재생, PDF 연동을 켜고 끄고, 진행 상태를 화면 왼쪽 위에 띄운다.
 use crate::*;
 
+/// 툴바 창의 타이머 번호
 pub const TICK: usize = 41;
 pub const FAST: usize = 42;
+const FILE: &str = "capture.json";
 
 #[derive(Default)]
 pub struct Lesson {
+    /// 녹화, 재생, GIF 저장 중임을 알리는 창
     pub hud: HWND,
     pub area: bool,
     pub gif: bool,
     pub correct: bool,
+    /// 마지막으로 띄운 내용. 비었으면 감춘 상태
     last: String,
 }
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Options {
@@ -19,216 +25,95 @@ struct Options {
     area: bool,
     gif: bool,
 }
-fn options_path() -> std::path::PathBuf {
-    config_path().with_file_name("capture.json")
+
+pub fn save_options(a: &App) {
+    let l = &a.lesson;
+    let opts = Options { correct: l.correct, pdf_disabled: a.pages.disabled, area: l.area, gif: l.gif };
+    if !config::save(FILE, serde_json::to_vec(&opts).unwrap_or_default()) { warn(a.toolbar, "설정을 저장하지 못했습니다."); }
 }
-pub unsafe fn save_options(a: &App) {
-    if pages::write(
-        &options_path(),
-        &Options {
-            correct: a.lesson.correct,
-            pdf_disabled: a.pages.disabled,
-            area: a.lesson.area,
-            gif: a.lesson.gif,
-        },
-    )
-    .is_err()
-    {
-        MessageBoxW(
-            a.toolbar,
-            wide("설정을 저장하지 못했습니다.").as_ptr(),
-            wide("Inkboard").as_ptr(),
-            MB_ICONWARNING,
-        );
-    }
-}
-unsafe fn window() -> HWND {
-    CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        wide("STATIC").as_ptr(),
-        null(),
-        WS_POPUP,
-        0,
-        0,
-        1,
-        1,
-        null_mut(),
-        null_mut(),
-        GetModuleHandleW(null()),
-        null(),
-    )
-}
-unsafe fn show(h: HWND, p: &Pixmap, x: i32, y: i32) {
-    upload(h, p, Some(POINT { x, y }));
-    SetWindowPos(
-        h,
-        HWND_TOPMOST,
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
-}
-impl Lesson {
-    pub unsafe fn new() -> Self {
-        Self {
-            hud: window(),
-            ..Self::default()
-        }
-    }
-    pub unsafe fn raise(&self) {
-        for w in [self.hud] {
-            if IsWindowVisible(w) != 0 {
-                SetWindowPos(
-                    w,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-        }
-    }
-}
+
 pub fn restore_options(a: &mut App) {
-    let opts: Options = std::fs::read(options_path())
-        .ok()
-        .and_then(|v| serde_json::from_slice(&v).ok())
-        .unwrap_or_default();
-    a.lesson.area = opts.area;
-    a.lesson.gif = opts.gif;
-    a.lesson.correct = opts.correct;
+    let opts: Options = config::read(FILE).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    (a.lesson.area, a.lesson.gif, a.lesson.correct) = (opts.area, opts.gif, opts.correct);
     a.pages.disabled = opts.pdf_disabled;
 }
-pub fn label(a: &App, id: i32) -> (&'static str, bool) {
+
+/// 설정 패널의 스위치가 켜져 있는지
+pub fn is_on(a: &App, id: i32) -> bool {
     match id {
-        25 => ("도형 자동 보정", a.lesson.correct),
-        29 => ("GIF 함께 저장", a.lesson.gif),
-        30 if a.tape.playing.is_some() => ("재생 중지", true),
-        30 => ("최근 재생", false),
-        32 => ("PDF 자동 연동", !a.pages.disabled),
-        _ => ("", false),
+        25 => a.lesson.correct,
+        29 => a.lesson.gif,
+        _ => !a.pages.disabled,
     }
 }
+
+/// 녹화나 재생이 진행 중이면 알리고, 끝나면 감춘다.
 pub unsafe fn hud(a: &mut App) {
-    let m = a.monitors[a.mon_idx];
-    let f = &mut a.lesson;
-    if a.export.is_none()
-        && a.tape.recording.is_none()
-        && a.tape.playing.is_none()
-        && f.last.is_empty()
-    {
-        return;
-    }
-    let mut lines = vec![];
-    if a.export.is_some() {
-        lines.push("GIF 저장 중".into());
-    }
-    if a.tape.recording.is_some() {
-        lines.push("● 판서 녹화 중".to_owned());
-    }
-    if a.tape.playing.is_some() {
-        lines.push("▶ 판서 재생 중".to_owned());
-    }
+    let lines: Vec<(&str, [u8; 3])> = [
+        (a.export.is_some(), "GIF 저장 중", [157, 184, 255]),
+        (a.tape.recording.is_some(), "● 판서 녹화 중", [255, 120, 110]),
+        (a.tape.playing.is_some(), "▶ 판서 재생 중", [157, 184, 255]),
+    ].into_iter().filter(|l| l.0).map(|l| (l.1, l.2)).collect();
+    let (m, f) = (a.monitors[a.mon_idx], &mut a.lesson);
     if lines.is_empty() {
-        if IsWindowVisible(f.hud) != 0 {
-            ShowWindow(f.hud, SW_HIDE);
-        }
-        f.last.clear();
+        if !std::mem::take(&mut f.last).is_empty() { ShowWindow(f.hud, SW_HIDE); }
         return;
     }
-    let scale = GetDpiForWindow(a.toolbar).max(96) as f32 / 96.;
-    let key = format!("{}:{}:{}:{}", m.left, m.top, scale, lines.join("|"));
-    if key == f.last {
-        return;
-    }
+    let s = GetDpiForWindow(a.toolbar).max(96) as f32 / 96.;
+    let key = format!("{}:{}:{s}:{lines:?}", m.left, m.top);
+    if key == f.last { return; }
     f.last = key;
-    let w = 212. * scale;
-    let h = (12. + lines.len() as f32 * 36.) * scale;
-    let mut pix = Pixmap::new(w.ceil() as u32, h.ceil() as u32).unwrap();
+    let (w, h) = (212. * s, (12. + lines.len() as f32 * 36.) * s);
+    let Some(mut pix) = Pixmap::new(w.ceil() as u32, h.ceil() as u32) else { return };
     let mut pm = pix.as_mut();
-    fill(
-        &mut pm,
-        rrect(0., 0., w, h, 10. * scale),
-        bgra([23, 28, 38], 230),
-    );
-    for (i, line) in lines.iter().enumerate() {
-        let color = if line.starts_with("종료") || line.contains("녹화") {
-            [255, 120, 110]
-        } else if line.starts_with("KST") {
-            [255; 3]
-        } else {
-            [157, 184, 255]
-        };
-        text::draw_str_center(
-            &mut pm,
-            line,
-            w / 2.,
-            (24. + 36. * i as f32) * scale,
-            22. * scale,
-            color,
-        );
+    fill(&mut pm, rrect(0., 0., w, h, 10. * s), bgra([23, 28, 38], 230));
+    for (i, (line, color)) in lines.iter().enumerate() {
+        text::draw_str_center(&mut pm, line, w / 2., (24. + 36. * i as f32) * s, 22. * s, *color);
     }
-    let pad = (16. * scale) as i32;
-    show(f.hud, &pix, m.left + pad, m.top + pad);
+    let pad = (16. * s) as i32;
+    upload(f.hud, &pix, Some(POINT { x: m.left + pad, y: m.top + pad }));
+    ShowWindow(f.hud, SW_SHOWNOACTIVATE);
+    keep_top(a);
 }
+
+/// 재생 중 20ms마다: 그 시각까지 그려진 판서로 바꾼다.
 pub unsafe fn fast(a: &mut App) {
     if let Some(t) = a.tape.playing {
+        let old = a.tape.visible(&a.shapes).clone();
         if a.tape.advance(t.elapsed()) {
-            a.redraw_all();
-        }
-        if a.tape.playing.is_none() {
-            hud(a);
-            if a.fly == Some(Fly::More) {
-                render_flyout();
-            }
+            a.rebuild_changes(&old);
+            a.present_partial();
         }
     }
+    // 끝까지 갔거나 다른 일로 멈췄다
     if a.tape.playing.is_none() {
         KillTimer(a.toolbar, FAST);
+        hud(a);
+        if a.fly == Some(Fly::More) { render_flyout(a); }
     }
 }
+
 pub unsafe fn command(a: &mut App, id: i32) {
-    if a.drawing {
-        return;
-    }
-    text::commit_text(a);
-    let f = &mut a.lesson;
+    a.ready();
     match id {
         25 => {
-            f.correct = !f.correct;
+            a.lesson.correct = !a.lesson.correct;
             save_options(a);
         }
         29 => {
-            f.gif = !f.gif;
-            if f.gif {
-                a.tape.start(&a.shapes);
-            } else {
-                a.tape.stop();
-            }
+            a.lesson.gif = !a.lesson.gif;
+            if a.lesson.gif { a.tape.start(&a.shapes); } else { a.tape.stop(); }
             save_options(a);
             a.redraw_all();
         }
         30 => {
-            select::clear();
-            if a.tape.playing.is_none() {
-                if !a.tape.play() {
-                    MessageBoxW(
-                        a.toolbar,
-                        wide("재생할 녹화가 없습니다. 먼저 GIF 함께 저장을 켜고 판서하세요.")
-                            .as_ptr(),
-                        wide("Inkboard").as_ptr(),
-                        MB_ICONINFORMATION,
-                    );
-                }
-                if !a.visible {
-                    a.set_visible(true);
-                }
-            } else {
+            a.picked.clear();
+            if a.tape.playing.is_some() {
                 a.tape.cancel_playback();
+            } else if a.tape.play() {
+                if !a.visible { a.set_visible(true); }
+            } else {
+                warn(a.toolbar, "재생할 녹화가 없습니다. 먼저 GIF 함께 저장을 켜고 판서하세요.");
             }
             a.redraw_all();
         }
@@ -239,13 +124,8 @@ pub unsafe fn command(a: &mut App, id: i32) {
         }
         _ => {}
     }
-    if a.tape.playing.is_some() {
-        SetTimer(a.toolbar, FAST, 20, None);
-    }
+    if a.tape.playing.is_some() { SetTimer(a.toolbar, FAST, 20, None); }
     hud(a);
-    if a.fly.is_some() {
-        render_flyout();
-    }
     a.refresh_toolbar();
 }
 

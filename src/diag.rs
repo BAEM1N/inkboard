@@ -1,67 +1,101 @@
-﻿//! 입력 진단 로그. %APPDATA%\Inkboard\debug 파일이 있을 때만 동작.
-//! 로그 위치: %TEMP%\inkboard_input.log
-
+//! 진단 기록. `%APPDATA%\Inkboard\debug` 파일이 있을 때만 `logs` 폴더에 입력을 남긴다.
+//! 그 파일에 mouse라고 적혀 있으면 다른 프로그램 위의 마우스 움직임까지 남긴다.
+//! 앱이 비정상으로 끝난 까닭은 언제나 `logs\crash.log`에 적는다.
 use crate::*;
-use std::io::Write;
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
-static mut ON: bool = false;
-static mut T0: Option<std::time::Instant> = None;
-static mut LAST_LL: u32 = 0;
+/// 실행할 때마다 새로 만드는 기록 파일
+struct Log { file: File, start: Instant, room: usize }
 
-pub fn enabled() -> bool { unsafe { ON } }
+static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
+/// 남겨 두는 파일 수와 파일 하나의 최대 크기
+const KEEP: usize = 30;
+const ROOM: usize = 40 << 20;
 
-fn log_path() -> std::path::PathBuf { std::env::temp_dir().join("inkboard_input.log") }
+pub fn enabled() -> bool { LOG.get().is_some() }
 
 pub fn log(s: &str) {
-    unsafe {
-        if !ON { return; }
-        let t = (*std::ptr::addr_of_mut!(T0)).get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64();
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
-            let _ = writeln!(f, "{:9.3} {}", t, s);
-        }
-    }
+    let Some(Ok(mut l)) = LOG.get().map(|l| l.lock()) else { return };
+    let line = format!("{:9.3} {s}\n", l.start.elapsed().as_secs_f64());
+    if l.room < line.len() { return; }
+    l.room -= line.len();
+    let _ = l.file.write_all(line.as_bytes());
 }
 
-pub unsafe fn init() {
-    let flag = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Inkboard").join("debug");
-    if !flag.exists() { return; }
-    ON = true;
-    let _ = std::fs::remove_file(log_path());
-    log("=== diag start ===");
+/// 이번 실행의 기록 파일 이름을 정하고, 오래된 기록을 지운다.
+fn new_log(dir: &Path, stamp: &str) -> PathBuf {
+    let _ = fs::create_dir_all(dir);
+    let ours = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("input-") && n.ends_with(".log"));
+    let mut old: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(ours).collect();
+    old.sort();
+    for p in old.iter().take((old.len() + 1).saturating_sub(KEEP)) { let _ = fs::remove_file(p); }
+    dir.join(format!("input-{stamp}.log"))
+}
+
+fn stamp() -> String {
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t); }
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// 오류로 앱이 사라지기 직전에 까닭을 남긴다.
+pub fn catch_crash() {
+    std::panic::set_hook(Box::new(|why| {
+        let line = format!("{} v{} {why}\n", stamp(), env!("CARGO_PKG_VERSION"));
+        let dir = config::dir().join("logs");
+        let _ = fs::create_dir_all(&dir);
+        if let Ok(mut f) = File::options().create(true).append(true).open(dir.join("crash.log")) { let _ = f.write_all(line.as_bytes()); }
+    }));
+}
+
+pub fn init(a: &App) {
+    // 명령 창에서 만든 파일은 UTF-8이 아닐 수 있다
+    let Ok(option) = fs::read(config::dir().join("debug")) else { return };
+    let option = String::from_utf8_lossy(&option).replace('\0', "");
+    let stamp = stamp();
+    let Ok(file) = File::create(new_log(&config::dir().join("logs"), &stamp)) else { return };
+    let _ = LOG.set(Mutex::new(Log { file, start: Instant::now(), room: ROOM }));
+    log(&format!("=== {stamp} v{} ===", env!("CARGO_PKG_VERSION")));
+    for (i, m) in a.monitors.iter().enumerate() {
+        let here = if i == a.mon_idx { "  <- overlay" } else { "" };
+        log(&format!("monitor {} = {},{},{},{}{here}", i + 1, m.left, m.top, m.right, m.bottom));
+    }
     #[cfg(windows)]
-    hook();
-}
-
-#[cfg(windows)]
-unsafe fn hook() {
-
-    for (i, m) in app().monitors.iter().enumerate() {
-        log(&format!("monitor {} = {},{},{},{}{}", i + 1, m.left, m.top, m.right, m.bottom, if i == app().mon_idx { "  <- overlay" } else { "" }));
+    {
+        log(&format!("min pressure = {}", touch::min()));
+        // 전역 마우스 훅은 모든 마우스 움직임이 이 앱을 거치게 하므로 따로 켤 때만 쓴다
+        if option.contains("mouse") { unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse), GetModuleHandleW(null()), 0); } }
     }
-    // 전역 마우스 훅: 펜이 커서를 어디로 움직이는지
-    SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse), GetModuleHandleW(null()), 0);
+    #[cfg(target_os = "macos")]
+    let _ = option;
 }
 
 #[cfg(windows)]
 unsafe extern "system" fn ll_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code >= 0 && ON {
+    static mut LAST: u32 = 0;
+    if code >= 0 {
         let m = &*(lp as *const MSLLHOOKSTRUCT);
         let msg = wp as u32;
-        let src = if m.dwExtraInfo as u32 & 0xFFFFFF00 == 0xFF515700 { if m.dwExtraInfo as u32 & 0x80 != 0 { "touch" } else { "pen" } } else { "mouse" };
-        let injected = if m.flags & 1 != 0 { " injected" } else { "" };
         // 이동은 너무 많으니 0.1초에 한 번만
-        let now = m.time;
-        if msg != WM_MOUSEMOVE || now.wrapping_sub(LAST_LL) > 100 {
-            LAST_LL = now;
+        if msg != WM_MOUSEMOVE || m.time.wrapping_sub(LAST) > 100 {
+            LAST = m.time;
+            let from = m.dwExtraInfo as u32;
+            let src = if from & 0xFFFFFF00 != 0xFF515700 { "mouse" } else if from & 0x80 != 0 { "touch" } else { "pen" };
             let name = match msg { WM_MOUSEMOVE => "move", WM_LBUTTONDOWN => "LDOWN", WM_LBUTTONUP => "LUP", WM_RBUTTONDOWN => "RDOWN", _ => "other" };
-            log(&format!("LL {} {} at {},{}{}", name, src, m.pt.x, m.pt.y, injected));
+            log(&format!("LL {name} {src} at {},{}{}", m.pt.x, m.pt.y, if m.flags & 1 != 0 { " injected" } else { "" }));
         }
     }
     CallNextHookEx(null_mut(), code, wp, lp)
 }
 
-/// 오버레이 창에 들어온 메시지 (펜 입력은 전부 기록)
-pub fn overlay_msg(msg: u32, #[allow(unused_variables)] wp: WPARAM, lp: LPARAM) {
+/// 판서 창에 들어온 입력. 떠 있는 펜과 누르지 않은 마우스의 이동은 25번에 한 번만 적는다.
+pub fn overlay_msg(a: &App, msg: u32, wp: WPARAM, lp: LPARAM) {
     if !enabled() { return; }
     let name = match msg {
         0x0245 => "PUPDATE", 0x0246 => "PDOWN", 0x0247 => "PUP", 0x0249 => "PENTER",
@@ -69,53 +103,65 @@ pub fn overlay_msg(msg: u32, #[allow(unused_variables)] wp: WPARAM, lp: LPARAM) 
         WM_LBUTTONDOWN => "LBUTTONDOWN", WM_LBUTTONUP => "LBUTTONUP", WM_MOUSEMOVE => "MOUSEMOVE",
         _ => return,
     };
-    let mut extra = String::new();
-    unsafe {
-        if (0x0245..=0x024C).contains(&msg) {
-            #[cfg(windows)]
-            {
-            use windows_sys::Win32::UI::Input::Pointer::*;
-            let id = (wp & 0xffff) as u32;
-            let mut ty: i32 = 0;
-            GetPointerType(id, &mut ty as *mut i32 as *mut _);
-            let mut pi: POINTER_INFO = std::mem::zeroed();
-            GetPointerInfo(id, &mut pi);
-            let incontact = pi.pointerFlags & 0x4 != 0;
-            extra = format!(" type={} contact={} hist={} him={},{}",
-                match ty { 2 => "touch", 3 => "pen", 4 => "mouse", _ => "?" }, incontact as u8, pi.historyCount,
-                pi.ptHimetricLocation.x, pi.ptHimetricLocation.y);
-            if ty == 3 {
-                let mut pp: POINTER_PEN_INFO = std::mem::zeroed();
-                if GetPointerPenInfo(id, &mut pp) != 0 {
-                    extra += &format!(" pressure={} flags=0x{:x}", pp.pressure, pp.penFlags);
-                }
-            }
-            // 펜이 떠 있는 상태(hover) 이동은 줄여서 기록
-            if msg == 0x0245 && !incontact {
-                static mut N: u32 = 0;
-                N += 1;
-                if N % 25 != 1 { return; }
-            }
-            }
-        } else if msg == WM_MOUSEMOVE {
-            let e = GetMessageExtraInfo() as u32;
-            extra = format!(" extra=0x{:x}", e);
-            static mut M: u32 = 0;
-            M += 1;
-            if !app().drawing && M % 25 != 1 { return; }
-        } else {
-            extra = format!(" extra=0x{:x}", GetMessageExtraInfo() as u32);
+    static mut SKIPPED: u32 = 0;
+    let rare = || unsafe { SKIPPED += 1; SKIPPED % 25 == 1 };
+    let extra = if (0x0245..=0x024C).contains(&msg) {
+        match pointer((wp & 0xffff) as u32) {
+            (_, false) if msg == 0x0245 && !rare() => return,
+            (s, _) => s,
         }
-    }
-    log(&format!("OV {} x={} y={}{} tool={:?} drawing={}", name, lo(lp), hi(lp), extra, app().tool, app().drawing));
+    } else {
+        if msg == WM_MOUSEMOVE && !a.drawing && !rare() { return; }
+        format!(" extra=0x{:x}", unsafe { GetMessageExtraInfo() } as u32)
+    };
+    log(&format!("OV {name} x={} y={}{extra} tool={:?} drawing={}", lo(lp), hi(lp), a.tool, a.drawing));
 }
 
-/// 처리 시간이 긴 메시지 기록
-pub fn slow(msg: u32, us: u128) {
-    if enabled() && us > 3000 { log(&format!("   slow handler msg=0x{:04x} {} us", msg, us)); }
+/// 펜 신호의 내용과 닿아 있는지
+#[cfg(windows)]
+fn pointer(id: u32) -> (String, bool) {
+    use windows_sys::Win32::UI::Input::Pointer::*;
+    unsafe {
+        let (mut ty, mut pen): (i32, POINTER_PEN_INFO) = (0, std::mem::zeroed());
+        GetPointerType(id, &mut ty);
+        let is_pen = GetPointerPenInfo(id, &mut pen) != 0;
+        if !is_pen { GetPointerInfo(id, &mut pen.pointerInfo); }
+        let i = pen.pointerInfo;
+        let contact = i.pointerFlags & POINTER_FLAG_INCONTACT != 0;
+        let kind = match ty { PT_TOUCH => "touch", PT_PEN => "pen", PT_MOUSE => "mouse", _ => "?" };
+        let mut s = format!(" type={kind} contact={} hist={} him={},{}", contact as u8, i.historyCount, i.ptHimetricLocation.x, i.ptHimetricLocation.y);
+        if is_pen { s += &format!(" pressure={} flags=0x{:x}", pen.pressure, pen.penFlags); }
+        (s, contact)
+    }
+}
+#[cfg(target_os = "macos")]
+fn pointer(_id: u32) -> (String, bool) { (String::new(), true) }
+
+/// 처리가 길어 입력이 밀렸을 만한 메시지
+pub fn slow(msg: u32, took: Duration) {
+    if enabled() && took.as_millis() >= 4 { log(&format!("   slow: msg 0x{msg:04x} took {:.1} ms", took.as_secs_f64() * 1e3)); }
 }
 
 /// 획 하나가 끝났을 때 요약
 pub fn stroke_end(pts: usize) {
-    if enabled() { log(&format!("   stroke committed: {} points", pts)); }
+    if enabled() { log(&format!("   stroke committed: {pts} points")); }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn logs_accumulate_and_rotate() {
+        let dir = super::config::dir().join("logs-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "x").unwrap();
+        for i in 0..40 {
+            let p = super::new_log(&dir, &format!("20261224-0900{i:02}"));
+            std::fs::write(p, "x").unwrap();
+        }
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left.len(), 31);
+        assert!(left.contains(&"note.txt".into()) && left.contains(&"input-20261224-090039.log".into()));
+        assert!(!left.contains(&"input-20261224-090009.log".into()));
+    }
 }

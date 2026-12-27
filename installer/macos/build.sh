@@ -2,22 +2,24 @@
 # macOS 앱 묶음 만들기: dist/Inkboard.app 과 dist/Inkboard_macOS_<버전>.zip
 # 사용: installer/macos/build.sh [--universal]
 set -eu
+export MACOSX_DEPLOYMENT_TARGET=14.0
 cd "$(dirname "$0")/../.."
 VER=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
 if [ "${1:-}" = "--universal" ]; then
-  cargo build --release --target aarch64-apple-darwin
-  cargo build --release --target x86_64-apple-darwin
+  cargo build --release --locked --target aarch64-apple-darwin
+  cargo build --release --locked --target x86_64-apple-darwin
   BIN=target/inkboard-universal
   lipo -create -output "$BIN" target/aarch64-apple-darwin/release/inkboard target/x86_64-apple-darwin/release/inkboard
 else
-  cargo build --release
+  cargo build --release --locked
   BIN=target/release/inkboard
 fi
 APP=dist/Inkboard.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Inkboard"
-if [ -f assets/macos/Inkboard.icns ]; then cp assets/macos/Inkboard.icns "$APP/Contents/Resources/"; fi
+cp assets/macos/Inkboard.icns "$APP/Contents/Resources/"
+cat LICENSE installer/THIRD_PARTY_LICENSES.txt assets/fonts/LICENSE.md > "$APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -31,7 +33,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VER</string>
   <key>CFBundleVersion</key><string>$VER</string>
-  <key>LSMinimumSystemVersion</key><string>12.3</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>MIT License</string>
