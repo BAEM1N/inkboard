@@ -30,7 +30,7 @@
 |---|---|---|
 | Windows 설치형 | [Inkboard_Setup_1.2.2.exe](https://github.com/BAEM1N/inkboard/releases/download/v1.2.2/Inkboard_Setup_1.2.2.exe) | Windows 10(2004 이상)·11 64비트 |
 | Windows 포터블 | [Inkboard_Portable_1.2.2.exe](https://github.com/BAEM1N/inkboard/releases/download/v1.2.2/Inkboard_Portable_1.2.2.exe) | 위와 같음, 설치 없이 실행 |
-| macOS | [Inkboard_macOS_1.2.0.zip](https://github.com/BAEM1N/inkboard/releases/download/v1.2.0/Inkboard_macOS_1.2.0.zip) | macOS 12.3 이상 |
+| macOS | [Inkboard_macOS_1.2.2.zip](https://github.com/BAEM1N/inkboard/releases/download/v1.2.2/Inkboard_macOS_1.2.2.zip) | macOS 14 이상 |
 
 이전 버전이 있으면 설치형을 그대로 실행하세요. 설정과 PDF 판서는 남습니다. 처음 열 때 나오는 보안 경고와 파일 확인 방법은 [시작하기](docs/시작하기.md)에 있습니다.
 
