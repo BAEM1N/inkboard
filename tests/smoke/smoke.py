@@ -603,6 +603,14 @@ try:
                     dismiss(d)
                     check(wait(lambda: not dialog(), 4), f'{n_} 창 닫힘')
             send(T, 0)
+        stage('툴바 크기')
+        mid = lambda: (rect(T)[1] + rect(T)[3]) // 2
+        was = mid()
+        tb('More')
+        for i in (4, 0, 2):
+            fly('More', f'UiScale:{i}')
+            check(abs(mid() - was) <= 2 and rect(T)[1] >= 26, f'크기를 바꿔도 가운데 높이에 있고 제목줄을 가리지 않음 {rect(T)}')
+        tb('More')
         stage('글꼴 목록')
         tb('More')
         fly('More', 'FontMenu')
@@ -619,6 +627,7 @@ try:
         stage('화면 공유')
         fly('More', 'ShareMenu')
         fly('Share', 'ShareOn')
+        fly('Shared', 'SharePin')
         port = u.GetPropW(O, 'InkSmoke.Port')
         check(bool(port), f'공유 시작 {port}')
         if port:
@@ -627,6 +636,13 @@ try:
             at = f'http://127.0.0.1:{port}/'
             page = web.urlopen(at, timeout=5).read().decode()
             check('<canvas>' in page, '보는 페이지')
+            try:
+                web.urlopen(at + 'frame?after=0&id=smoke', timeout=10)
+                check(False, '암호 없이 화면이 보임')
+            except web.HTTPError as e:
+                check(e.code == 403, f'암호를 켜면 암호 없이는 볼 수 없음 {e.code}')
+            check(json.load(open(os.path.join(CFG, 'capture.json')))['pin'], '암호를 묻는 설정이 남음')
+            fly('Shared', 'SharePin')
             r = web.urlopen(at + 'frame?after=0&id=smoke', timeout=10)
             check(r.headers['X-Frame'].split(',')[1:] == ['2560', '1440'] and r.read(10)[8:] == b'\xff\xd8', '화면 그림')
             fly('Shared', 'ShareCopy')
@@ -947,6 +963,24 @@ try:
         drop(V, pdf)
         check(bool(wait(lambda: doc() == first and prop() >> 32 in (1, 2), 6)), '처음 PDF로 돌아옴')
         time.sleep(0.5)
+        stage('판서를 담은 PDF')
+        original = open(pdf, 'rb').read()
+        tb('More')
+        fly('More', 'SaveDoc', post=True)
+        d = wait(dialog, 15)
+        made = os.path.join(SHOTS, '강의 자료 (판서).pdf')
+        check(bool(d) and '저장했습니다' in texts(d[0]), f'저장 알림 {texts(d[0]) if d else "없음"}')
+        if d:
+            dismiss(d)
+            wait(lambda: not dialog(), 3)
+        out = open(made, 'rb').read() if os.path.exists(made) else b''
+        check(out.count(b'/SMask') == 2, f'판서가 있는 두 쪽에만 그림을 겹침 {out.count(b"/SMask")}')
+        check(open(pdf, 'rb').read() == original, '원본 PDF는 그대로')
+        broken = os.path.join(HOME, '못 읽는 자료.pdf')
+        open(broken, 'wb').write(b'%PDF-1.4 no')
+        bad = start(f'--save-pdf "{broken}" 1 "{os.path.join(SHOTS, "x.pdf")}"')
+        check(k.WaitForSingleObject(bad.p, 8000) == 0 and code(bad) == 1, f'읽지 못하는 PDF는 실패로 끝남 {code(bad)}')
+        check(not os.path.exists(os.path.join(SHOTS, 'x.pdf')), '실패하면 파일을 남기지 않음')
         stage('모든 쪽 판서 지우기')
 
         def docs():
@@ -1157,6 +1191,52 @@ try:
         check(docs() == was, f'답하지 않고 끝나면 지우지 않음 {docs()}')
         u.PostMessageW(V, 0x10, 0, 0)
         check(k.WaitForSingleObject(viewer.p, 5000) == 0 and code(viewer) == 0, '뷰어 정상 종료')
+
+        def again():
+            global app, T, O, F
+            app = start()
+            T, O, F = [wait(lambda: find(n)) for n in ('InkboardToolbar', 'InkboardOverlay', 'InkboardFlyout')]
+            wait(lambda: u.IsWindowVisible(T))
+            cursor(-1280, 3600)
+            send(T, 0)
+
+        def board(name):
+            f = os.path.join(CFG, name)
+            return len(json.load(open(f, encoding='utf-8'))['shapes']) if os.path.exists(f) else None
+
+        again()
+        print('[지난 판서]')
+        stroke(wave(300, 300))
+        stroke(wave(300, 600))
+        check(bool(wait(lambda: board('board.json') == 2, 4)), f'쓰는 동안 저장 {board("board.json")}')
+        k.TerminateProcess(app.p, 9)
+        k.WaitForSingleObject(app.p, 3000)
+        again()
+        check(board('last-board.json') == 2 and board('board.json') is None, '갑자기 꺼진 뒤에도 지난 판서가 남음')
+        tb('Undo')
+        tb('More')
+        fly('More', 'OldLoad')
+        check(board('board.json') == 2 and board('last-board.json') is None, '불러오면 지금 판서가 됨')
+        tb('Undo')
+        check(bool(wait(lambda: board('board.json') == 0, 4)), '불러온 것을 되돌릴 수 있음')
+        tb('Redo')
+        u.PostMessageW(T, 0x10, 0, 0)
+        check(k.WaitForSingleObject(app.p, 6000) == 0, '바로 꺼도 저장하고 끝남')
+        again()
+        check(board('last-board.json') == 2, f'정상 종료 뒤에도 남음 {board("last-board.json")}')
+        tb('More')
+        fly('More', 'OldErase', post=True)
+        d = wait(dialog, 5)
+        check(bool(d), f'지우기 전에 물음 {texts(d[0]) if d else "없음"}')
+        if d:
+            press_yes(d)
+            wait(lambda: not dialog(), 4)
+        send(T, 0)
+        check(board('last-board.json') is None and not os.path.exists(os.path.join(CFG, 'last-recording.json')), '지난 판서와 재생 기록을 지움')
+        tb('More')
+        fly('More', 'OldErase')
+        check(dialog() is None, '지울 것이 없으면 묻지 않음')
+        tb('More')
     if code(app) == 259:
         stage('종료')
         if u.IsWindowVisible(find('InkboardFlyout')):

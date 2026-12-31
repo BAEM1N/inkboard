@@ -55,6 +55,10 @@ fn load() -> Option<Vec<Edit>> {
     Some(saved.edits)
 }
 
+/// 남겨 둔 재생 기록이 있는지, 그리고 지우기
+pub fn kept() -> bool { config::dir().join(FILE).exists() }
+pub fn forget() { config::remove(FILE); }
+
 impl Tape {
     fn segment(&self) -> Vec<Edit> {
         let Some(start) = self.recording else { return vec![] };

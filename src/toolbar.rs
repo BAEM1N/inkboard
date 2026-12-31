@@ -23,25 +23,35 @@ pub const UI_SCALES: [f32; 5] = [0.8, 0.9, 1.0, 1.15, 1.3];
 
 pub static UI_SCALE: AtomicUsize = AtomicUsize::new(2);
 
-/// 화면 배율과 설정한 크기를 합친 배율. 툴바가 화면보다 길어지지 않게 줄인다.
+/// 화면 배율과 설정한 크기를 합친 배율. 툴바와 창의 제목줄이 화면에 함께 들어가게 줄인다.
 pub fn tb_scale(hwnd: HWND) -> f32 {
     unsafe {
-        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0 * UI_SCALES[UI_SCALE.load(Relaxed)];
+        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+        let scale = dpi as f32 / 96.0 * UI_SCALES[UI_SCALE.load(Relaxed)];
         let mut info: MONITORINFO = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
             return scale;
         }
         let height = info.rcMonitor.bottom - info.rcMonitor.top;
-        scale.min((height - 1).max(1) as f32 / tb_items().1)
+        scale.min((height - title(dpi) - 1).max(1) as f32 / tb_items().1)
     }
 }
 
+/// 툴바 창 위에 비워 둘 높이. 툴바의 그림자 여백과 합치면 최대화한 창의 제목줄 높이가 되어 닫기 버튼을 가리지 않는다
+pub fn title(dpi: i32) -> i32 { dpi * 26 / 96 }
+
 pub unsafe fn set_ui_scale(a: &mut App, i: usize) {
+    let was = window_rect(a.toolbar);
     if UI_SCALE.swap(i, Relaxed) == i { return; }
     config::save("toolbar_scale.txt", i.to_string());
     close_fly(a);
     a.refresh_toolbar();
+    // 가운데 높이와 가까운 쪽 가장자리를 지킨다. 왼쪽 위를 그대로 두면 줄일 때 화면 위로 치우쳐 창의 닫기 버튼을 가린다
+    let (now, m) = (window_rect(a.toolbar), a.monitors[a.mon_idx]);
+    let x = if was.left + was.right > m.left + m.right { was.right - (now.right - now.left) } else { was.left };
+    let y = (was.top + was.bottom - (now.bottom - now.top)) / 2;
+    SetWindowPos(a.toolbar, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
     a.keep_toolbar_inside();
     // 설정 패널을 새 크기로 다시 연다
     pin_fly_at(a, Fly::More, Act::More);
@@ -375,7 +385,8 @@ pub unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             take_keys();
             export::finish(a, false);
             share::tick(a);
-            if a.time.open() { time_screen::tick(a); pages::autosave(a); } else { pages::sync(a); lesson::hud(a); pages::tell(a); }
+            if a.time.open() { time_screen::tick(a); pages::autosave(a); } else { pages::sync(a); lesson::hud(a); pages::tell(a); save_pdf::finish(a); }
+            desk::autosave(a);
             0
         }
         // PDF 뷰어가 쪽을 넘겼다. 다음 TICK을 기다리지 않고 바로 판서를 바꾼다
@@ -462,6 +473,13 @@ pub unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     Act::Board(b) => { a.set_board(b); close_fly(a); }
                     Act::ClearDoc if a.pages.view.is_none() => return 0,
                     Act::ClearDoc => { close_fly(a); pages::clear_document(a); return 0; }
+                    Act::SaveDoc if a.pages.view.is_none() => return 0,
+                    Act::SaveDoc => { close_fly(a); save_pdf::start(a); return 0; }
+                    Act::OldLoad if !a.desk.old || a.pages.view.is_some() => return 0,
+                    Act::OldLoad => { close_fly(a); desk::restore(a); return 0; }
+                    Act::OldErase if !desk::kept(a) => return 0,
+                    Act::OldErase => { close_fly(a); desk::erase(a); return 0; }
+                    Act::SharePin => { share::toggle_pin(a); return 0; }
                     Act::MonitorPick(i) => { close_fly(a); a.select_monitor(i); }
                     Act::PickFolder => { close_fly(a); pick_capture_dir(a); }
                     Act::OpenFolder => { close_fly(a); open_capture_folder(); }

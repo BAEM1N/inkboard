@@ -1,7 +1,7 @@
 //! PDF 쪽마다 따로 남는 판서. 뷰어는 다른 프로세스라서 문서 번호, 쪽, 그 쪽이 놓인 자리만 알려 준다.
 //! 다른 프로세스가 주는 파일 경로는 쓰지 않는다.
 use crate::*;
-use std::{fs, io, path::PathBuf, rc::Rc, time::Instant};
+use std::{fs, io, path::{Path, PathBuf}, rc::Rc, time::Instant};
 
 type Ink = Vec<Rc<Shape>>;
 
@@ -14,8 +14,12 @@ pub fn folder(id: usize) -> PathBuf { config::dir().join("notes").join(format!("
 
 /// 그 문서에 쓴 판서가 있는지. 다 지운 쪽만 남은 문서는 없는 것으로 친다. 읽지 못한 파일은 있는 것으로 본다
 pub fn has_ink(id: usize) -> bool {
-    let written = |path: PathBuf| fs::read_to_string(path).map_or(true, |s| !s.contains(r#""shapes":[]"#));
-    fs::read_dir(folder(id)).is_ok_and(|files| files.flatten().any(|f| f.path().extension().is_some_and(|e| e == "json") && written(f.path())))
+    fs::read_dir(folder(id)).is_ok_and(|files| files.flatten().any(|f| f.path().extension().is_some_and(|e| e == "json") && written(&f.path())))
+}
+
+/// 판서가 들어 있는 파일인지
+pub fn written(path: &Path) -> bool {
+    match fs::read_to_string(path) { Ok(s) => !s.contains(r#""shapes":[]"#), Err(e) => e.kind() != io::ErrorKind::NotFound }
 }
 
 impl View {
@@ -164,15 +168,27 @@ pub struct Pages {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Saved { version: u32, shapes: Vec<Shape>, faces: Vec<String> }
+struct Saved {
+    version: u32,
+    shapes: Vec<Shape>,
+    faces: Vec<String>,
+    /// 일반 화면의 판서일 때만: 투명, 화이트보드, 다크보드
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board: Option<u8>,
+}
 #[derive(serde::Deserialize)]
 struct Version { version: u32 }
 
-fn load(view: View) -> io::Result<Ink> {
-    let bytes = match config::patiently(|| fs::read(view.path())) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        other => other?,
-    };
+pub fn load(view: View) -> io::Result<Ink> {
+    match read(&view.path(), view) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        other => Ok(other?.0),
+    }
+}
+
+/// 판서 파일을 읽어 `view` 자리에 맞춘다. 보드의 종류도 함께 준다
+pub fn read(path: &Path, view: View) -> io::Result<(Ink, Option<u8>)> {
+    let bytes = config::patiently(|| fs::read(path))?;
     // 더 새로운 Inkboard가 쓴 파일은 내용의 모양이 달라 읽지 못할 수 있다. 손상된 것이 아니므로 버전부터 보고 그대로 둔다
     if serde_json::from_slice::<Version>(&bytes)?.version != 1 { return Err(io::ErrorKind::Unsupported.into()); }
     let mut saved: Saved = serde_json::from_slice(&bytes)?;
@@ -183,7 +199,7 @@ fn load(view: View) -> io::Result<Ink> {
     }
     for s in &mut saved.shapes { view.map(s, false); }
     text::restore(saved.shapes.iter_mut(), &saved.faces);
-    Ok(saved.shapes.into_iter().map(Rc::new).collect())
+    Ok((saved.shapes.into_iter().map(Rc::new).collect(), saved.board))
 }
 
 /// 손상된 파일을 다른 이름으로 치워 두고 빈 쪽으로 시작한다. 지금 읽을 수 없을 뿐이거나 치우지 못하면 파일을 건드리지 않고 오류를 준다.
@@ -199,10 +215,10 @@ fn load_or_set_aside(view: View) -> io::Result<(Ink, bool)> {
     }
 }
 
-fn store(view: View, ink: &Ink) -> io::Result<()> {
+pub fn store(path: &Path, view: View, ink: &Ink, board: Option<u8>) -> io::Result<()> {
     let shapes: Vec<Shape> = ink.iter().map(|s| { let mut s = (**s).clone(); view.map(&mut s, true); s }).collect();
     let faces = text::faces_in(shapes.iter());
-    config::write(&view.path(), serde_json::to_vec(&Saved { version: 1, shapes, faces })?)
+    config::write(path, serde_json::to_vec(&Saved { version: 1, shapes, faces, board })?)
 }
 
 /// 고친 쪽 판서를 저장한다. 저장하지 못한 쪽이 남아 있으면 false
@@ -213,7 +229,7 @@ pub fn flush(a: &mut App) -> bool {
         p.unsaved.push((view, a.shapes.clone()));
         p.stayed = false; // 끝내기를 멈춘 뒤에 더 썼으면 다시 묻는다
     }
-    p.unsaved.retain(|(v, ink)| store(*v, ink).is_err());
+    p.unsaved.retain(|(v, ink)| store(&v.path(), *v, ink, None).is_err());
     p.tried = Some(Instant::now());
     let ok = p.unsaved.is_empty();
     if ok { (p.told, p.stayed) = (false, false); }
@@ -254,7 +270,7 @@ pub unsafe fn clear_document(a: &mut App) {
     let Some(View { id, .. }) = a.pages.view else { return };
     flush(a);
     let written = fs::read_dir(folder(id)).is_ok_and(|mut files| files.next().is_some()) || a.pages.unsaved.iter().any(|(v, _)| v.id == id);
-    if !written || !ask(a.toolbar, "이 PDF의 모든 쪽 판서를 지울까요?\n지우면 되돌릴 수 없습니다.", ["취소", "모두 지우기"], true) { return; }
+    if !written || !ask(a.toolbar, "이 PDF의 모든 쪽 판서를 지울까요?\n최근 판서 재생 기록도 함께 지웁니다. 지우면 되돌릴 수 없습니다.", ["취소", "모두 지우기"], true) { return; }
     if wipe(a, id).is_err() { warn(a.toolbar, "판서 파일을 모두 지우지는 못했습니다. 잠시 뒤 다시 시도하세요."); }
 }
 
@@ -272,6 +288,7 @@ fn wipe(a: &mut App, id: usize) -> io::Result<()> {
         a.refresh_toolbar();
     }
     a.pages.unsaved.retain(|(v, _)| v.id != id);
+    tape::forget(); // 최근 재생 기록에 이 PDF의 판서가 들어 있을 수 있다
     flush(a);
     match config::patiently(|| fs::remove_dir_all(folder(id))) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -343,6 +360,7 @@ fn switch(a: &mut App, next: Option<View>, ink: Ink) {
     a.picked.clear();
     a.tape.cancel_playback();
     if a.pages.view.is_none() {
+        desk::save(a);
         a.pages.desktop = Some((std::mem::take(&mut a.shapes), std::mem::take(&mut a.undo), std::mem::take(&mut a.redo), a.board));
     }
     (a.shapes, a.undo, a.redo, a.board) = match next {

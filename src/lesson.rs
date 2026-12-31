@@ -13,6 +13,8 @@ pub struct Lesson {
     pub area: bool,
     pub gif: bool,
     pub correct: bool,
+    /// 화면 공유를 볼 때 암호를 묻는지
+    pub pin: bool,
     /// 마지막으로 띄운 내용. 비었으면 감춘 상태
     last: String,
 }
@@ -24,17 +26,19 @@ struct Options {
     pdf_disabled: bool,
     area: bool,
     gif: bool,
+    pin: bool,
 }
 
 pub fn save_options(a: &App) {
     let l = &a.lesson;
-    let opts = Options { correct: l.correct, pdf_disabled: a.pages.disabled, area: l.area, gif: l.gif };
+    let opts = Options { correct: l.correct, pdf_disabled: a.pages.disabled, area: l.area, gif: l.gif, pin: l.pin };
     if !config::save(FILE, serde_json::to_vec(&opts).unwrap_or_default()) { warn(a.toolbar, "설정을 저장하지 못했습니다."); }
 }
 
 pub fn restore_options(a: &mut App) {
     let opts: Options = config::read(FILE).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     (a.lesson.area, a.lesson.gif, a.lesson.correct) = (opts.area, opts.gif, opts.correct);
+    a.lesson.pin = opts.pin;
     a.pages.disabled = opts.pdf_disabled;
 }
 
@@ -51,6 +55,7 @@ pub fn is_on(a: &App, id: i32) -> bool {
 pub unsafe fn hud(a: &mut App) {
     let lines: Vec<(&str, [u8; 3])> = [
         (a.export.is_some(), "GIF 저장 중", settings::BLUE),
+        (a.saving.is_some(), "PDF 저장 중", settings::BLUE),
         (a.tape.recording.is_some(), "판서 녹화 중", [255, 85, 75]),
         (a.tape.playing.is_some(), "판서 재생 중", settings::BLUE),
     ].into_iter().filter(|l| l.0).map(|l| (l.1, l.2)).collect();

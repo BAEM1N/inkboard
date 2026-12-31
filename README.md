@@ -21,7 +21,7 @@
 
 - **화면 위 판서**: 펜, 형광펜, 도형, [마크다운과 수식](docs/글자와-수식.md)을 쓸 수 있는 글자. 펜 태블릿을 지원하고 손바닥 터치는 무시합니다.
 - **발표 도구**: [스포트라이트, 돋보기, 화면 확대, 전체화면 시계와 타이머](docs/발표-도구.md)
-- **PDF 필기**: [쪽마다 판서를 자동으로 저장합니다](docs/PDF-필기.md). 원본 PDF는 바꾸지 않습니다.
+- **PDF 필기**: [쪽마다 판서를 자동으로 저장합니다](docs/PDF-필기.md). 원본 PDF는 바꾸지 않고, 판서를 담은 PDF를 따로 만들 수 있습니다.
 - **화면 공유**: 같은 망에 있는 사람이 [브라우저로 판서 화면을 봅니다](docs/화면-공유.md).
 - **캡처**: 전체 화면이나 고른 영역을 PNG로, [판서 과정을 GIF로](docs/캡처와-GIF.md) 저장합니다.
 
@@ -62,9 +62,9 @@ PDF를 보면서 스포트라이트로 한 곳만 밝히거나, 시계와 타이
 
 | | 파일 | 필요한 환경 |
 |---|---|---|
-| Windows 설치형 | [Inkboard_Setup_1.3.0.exe](https://github.com/BAEM1N/inkboard/releases/download/v1.3.0/Inkboard_Setup_1.3.0.exe) | Windows 10(2004 이상)·11 64비트 |
-| Windows 포터블 | [Inkboard_Portable_1.3.0.exe](https://github.com/BAEM1N/inkboard/releases/download/v1.3.0/Inkboard_Portable_1.3.0.exe) | 위와 같음, 설치 없이 실행 |
-| macOS | [Inkboard_macOS_1.3.0.zip](https://github.com/BAEM1N/inkboard/releases/download/v1.3.0/Inkboard_macOS_1.3.0.zip) | macOS 14 이상 |
+| Windows 설치형 | [Inkboard_Setup_1.4.0.exe](https://github.com/BAEM1N/inkboard/releases/download/v1.4.0/Inkboard_Setup_1.4.0.exe) | Windows 10(2004 이상)·11 64비트 |
+| Windows 포터블 | [Inkboard_Portable_1.4.0.exe](https://github.com/BAEM1N/inkboard/releases/download/v1.4.0/Inkboard_Portable_1.4.0.exe) | 위와 같음, 설치 없이 실행 |
+| macOS | [Inkboard_macOS_1.4.0.zip](https://github.com/BAEM1N/inkboard/releases/download/v1.4.0/Inkboard_macOS_1.4.0.zip) | macOS 14 이상 |
 
 이전 버전이 있으면 설치형을 그대로 실행하세요. 설정과 PDF 판서는 남습니다. 처음 열 때 나오는 보안 경고와 파일 확인 방법은 [시작하기](docs/시작하기.md)에 있습니다.
 

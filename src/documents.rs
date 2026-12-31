@@ -141,6 +141,12 @@ pub fn find(path: &str, keep: impl FnOnce() -> bool) -> usize {
     id
 }
 
+/// 그 문서를 마지막으로 연 자리. 파일이 그대로 있을 때만 준다
+pub fn path_of(id: usize) -> Option<String> {
+    let list = read().ok()??;
+    list.into_iter().rev().find(|e| e.id == id && mark(&e.path).as_ref() == Some(&e.mark)).map(|e| e.path)
+}
+
 /// 뷰어가 PDF를 열 때 부른다. macOS에서는 묻지 않고 이어서 쓴다.
 pub fn open(_owner: HWND, path: &str) -> usize {
     #[cfg(windows)]

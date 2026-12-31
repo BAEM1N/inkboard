@@ -39,13 +39,14 @@ impl Rows {
 
 pub fn layout(a: &App) -> (Vec<Item>, f32, f32) {
     let mut r = Rows::new();
-    for act in [OpenPdf, Lesson(32), ClearDoc] { r.button(act, ROW); }
+    for act in [OpenPdf, Lesson(32), SaveDoc, ClearDoc] { r.button(act, ROW); }
     r.line();
     for act in [FontMenu, Lesson(25)] { r.button(act, ROW); }
     r.line();
     r.pick("camera", "기본 캡처", true, [false, true].map(DefaultShot).into_iter());
     r.pick("folder", "저장 폴더", false, [OpenFolder, PickFolder].into_iter());
     for act in [Lesson(29), Lesson(30)] { r.button(act, ROW); }
+    r.pick("history", "지난 판서", false, [OldLoad, OldErase].into_iter());
     r.line();
     if a.monitors.len() > 1 { r.pick("monitor", "판서 화면", true, (0..a.monitors.len()).map(MonitorPick)); }
     r.pick("move-diagonal", "툴바 크기", true, (0..UI_SCALES.len()).map(UiScale));
@@ -78,7 +79,7 @@ pub fn share_panel(a: &App) -> (Vec<Item>, f32, f32) {
     let mut r = Rows::new();
     r.button(Back, ROW);
     r.line();
-    r.button(ShareOn, ROW);
+    for act in [ShareOn, SharePin] { r.button(act, ROW); }
     let mut wide = |it: It, h: f32, side: f32| {
         r.items.push((M + PAD + GAP + side, r.y, W - 2.0 * (PAD + GAP + side), h, it));
         r.y += h;
@@ -137,14 +138,24 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
         UiScale(i) => Some((format!("{}", (UI_SCALES[i] * 100.0).round()), UI_SCALE.load(Relaxed) == i)),
         OpenFolder => Some(("열기".into(), false)),
         PickFolder => Some(("변경".into(), false)),
+        OldLoad => Some(("불러오기".into(), false)),
+        OldErase => Some(("지우기".into(), false)),
         Effect(_) => Some((a.fx.amount(), false)),
         FontPage(_) => Some((format!("{} / {}", a.font_page + 1, font_pages()), false)),
         ShareCopy => Some((a.share.label(), false)),
         ShareBig => Some(("전체 화면으로 안내".into(), true)),
         _ => None,
     };
+    // 지금은 누를 수 없는 것
+    let off = match act {
+        SaveDoc | ClearDoc => a.pages.view.is_none(),
+        OldLoad => !a.desk.old || a.pages.view.is_some(),
+        OldErase => !desk::kept(a),
+        _ => false,
+    };
+    let hover = hover && !off;
     if let Some((label, on)) = cell {
-        if matches!(act, OpenFolder | PickFolder | Effect(20 | 21) | FontPage(-1 | 1) | ShareCopy | ShareBig) {
+        if matches!(act, OpenFolder | PickFolder | OldLoad | OldErase | Effect(20 | 21) | FontPage(-1 | 1) | ShareCopy | ShareBig) {
             fill(pm, rrect(x, y + 3.0 * s, w, h - 6.0 * s, 7.0 * s), if act == ShareBig { col(79, 124, 255, if hover { 230 } else { 255 }) } else { col(255, 255, 255, if hover { 50 } else { 32 }) });
         } else if on || hover && !matches!(act, Effect(0) | FontPage(0)) {
             fill(pm, rrect(x + 2.0 * s, y + 5.0 * s, w - 4.0 * s, h - 10.0 * s, 5.0 * s), if on { col(79, 124, 255, 255) } else { col(255, 255, 255, 26) });
@@ -154,14 +165,14 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
             Effect(21) => image(pm, "plus", x + w / 2.0, FG),
             FontPage(-1) => image(pm, "chevron-left", x + w / 2.0, FG),
             FontPage(1) => image(pm, "chevron-right", x + w / 2.0, FG),
-            _ => text::draw_ui(pm, &label, x + w / 2.0, cy, 12.5 * s, 0.5, if on { [255; 3] } else { FG }),
+            _ => text::draw_ui(pm, &label, x + w / 2.0, cy, 12.5 * s, 0.5, if on { [255; 3] } else if off { DIM } else { FG }),
         }
         return true;
     }
-    let off = act == ClearDoc && a.pages.view.is_none();
     let (name, label, color) = match act {
         OpenPdf => ("file-text", "PDF 열기", FG),
         Lesson(32) => ("link", "PDF 자동 연동", FG),
+        SaveDoc => ("download", "판서 담아 PDF로 저장", if off { DIM } else { FG }),
         ClearDoc => ("trash", "모든 쪽 판서 지우기", if off { DIM } else { RED }),
         FontMenu => ("type", "글꼴", FG),
         Lesson(25) => ("shapes", "도형 자동 보정", FG),
@@ -172,13 +183,14 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
         Close => ("power", "Inkboard 종료", RED),
         ShareMenu => ("share", "화면 공유", FG),
         ShareOn => ("share", "브라우저에서 보기", FG),
+        SharePin => ("lock", "암호 묻기", FG),
         Back => ("chevron-left", match a.fly { Some(Fly::Share) => "화면 공유", Some(Fly::Fonts) => "모든 글꼴", _ => "글꼴" }, FG),
         FontAny(_) => ("check", "", BLUE),
         FontPick => ("search", "모든 글꼴", FG),
         FontChoice(_) => ("check", "", BLUE),
         _ => return false, // 툴바 버튼
     };
-    if hover && !off { fill(pm, rrect(x, y, w, h, 7.0 * s), col(255, 255, 255, 18)); }
+    if hover { fill(pm, rrect(x, y, w, h, 7.0 * s), col(255, 255, 255, 18)); }
     match act {
         FontChoice(i) => {
             if text::is_current(i) { image(pm, name, left + 8.0 * s, color); }
@@ -191,10 +203,11 @@ pub fn draw(pm: &mut PixmapMut, a: &App, (x, y, w, h, it): Item, s: f32, hover: 
         _ => title(pm, name, label, color),
     }
     match act {
-        Lesson(25 | 29 | 32) | ShareOn => {
-            let on = if let Lesson(id) = act { lesson::is_on(a, id) } else { a.share.on() };
+        Lesson(25 | 29 | 32) | ShareOn | SharePin => {
+            let on = match act { Lesson(id) => lesson::is_on(a, id), SharePin => a.lesson.pin, _ => a.share.on() };
             fill(pm, rrect(right - 32.0 * s, cy - 9.0 * s, 32.0 * s, 18.0 * s, 9.0 * s), if on { col(79, 124, 255, 255) } else { col(255, 255, 255, 46) });
             if act == ShareOn && on { text::draw_ui(pm, &format!("{}명 보는 중", a.share.viewers()), right - 42.0 * s, cy, 12.5 * s, 1.0, BLUE); }
+            if let Some(pin) = a.share.pin().filter(|_| act == SharePin) { text::draw_ui(pm, &pin, right - 42.0 * s, cy, 14.0 * s, 1.0, BLUE); }
             fill(pm, PathBuilder::from_circle(right - if on { 9.0 } else { 23.0 } * s, cy, 6.5 * s), col(255, 255, 255, 255));
         }
         FontMenu => {

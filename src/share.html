@@ -7,14 +7,30 @@
 html, body { margin: 0; height: 100%; background: #1c1e23; color: #a5adbb; font: 15px "IBM Plex Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
 canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; object-fit: contain; }
 p { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; padding: 12px 18px; border-radius: 9px; background: #2b2e35; color: #e8eaed; white-space: nowrap; }
-p:empty { display: none; }
+p:empty, form[hidden] { display: none; }
+form { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 20px; border-radius: 9px; background: #2b2e35; color: #e8eaed; }
+label { display: block; margin-bottom: 10px; }
+input { width: 7em; padding: 8px; font: 22px monospace; letter-spacing: .15em; border: 1px solid #596070; border-radius: 6px; background: #1c1e23; color: inherit; }
+button { padding: 10px 16px; font: inherit; border: 0; border-radius: 6px; background: #4f7cff; color: #fff; }
 </style>
 <canvas></canvas>
 <p role="status">화면을 불러오는 중입니다.</p>
+<form hidden><label for="pin">암호 여섯 자리를 입력하세요.</label><input id="pin" inputmode="numeric" maxlength="6" autocomplete="off"> <button>보기</button></form>
 <script>
 const view = document.querySelector('canvas'), note = document.querySelector('p'), pen = view.getContext('2d');
 const me = Math.random().toString(36).slice(2);
 const wait = ms => new Promise(done => setTimeout(done, ms));
+const form = document.querySelector('form'), box = document.querySelector('input'), title = document.querySelector('label');
+// QR 코드로 열면 주소 뒤에 암호가 있다
+let pin = /^#\d{6}$/.test(location.hash) ? location.hash.slice(1) : '';
+const askPin = () => new Promise(done => {
+  if (pin) title.textContent = '암호가 다릅니다. 다시 입력하세요.';
+  note.textContent = '';
+  form.hidden = false;
+  box.value = '';
+  box.focus();
+  form.onsubmit = e => { e.preventDefault(); pin = box.value.replace(/\D/g, ''); form.hidden = true; done(); };
+});
 // 두 번 누르면 전체 화면
 view.ondblclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
 (async () => {
@@ -22,8 +38,9 @@ view.ondblclick = () => document.fullscreenElement ? document.exitFullscreen() :
   for (;;) {
     try {
       // 바뀐 것이 생길 때까지 서버가 답을 미룬다
-      const r = await fetch(`frame?after=${seq}&id=${me}`, { cache: 'no-store', signal: AbortSignal.timeout?.(40000) });
+      const r = await fetch(`frame?after=${seq}&id=${me}&pin=${pin}`, { cache: 'no-store', signal: AbortSignal.timeout?.(40000) });
       if (r.status === 204) continue;
+      if (r.status === 403) { seq = 0; await askPin(); continue; }
       if (!r.ok) throw r.status;
       const [now, w, h] = r.headers.get('X-Frame').split(',').map(Number);
       const all = await r.arrayBuffer(), at = new DataView(all), parts = [];

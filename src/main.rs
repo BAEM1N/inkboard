@@ -26,6 +26,7 @@ mod canvas;
 mod clipboard;
 mod config;
 mod correct;
+mod desk;
 mod diag;
 mod dialogs;
 mod documents;
@@ -46,6 +47,7 @@ mod pdf;
 mod pdf;
 mod presenter;
 mod region;
+mod save_pdf;
 mod select;
 mod settings;
 mod share;
@@ -97,7 +99,9 @@ enum Act {
     LineGroup, ShapeGroup, SizeBtn, ColorBtn, More, BoardGroup, PickFolder,
     PenGroup, Sv, Hue, FontPick, FontMenu, FontChoice(usize), Back, OpenPdf, Shortcuts, DefaultShot(bool), Lesson(i32), Effect(i32), UiScale(usize),
     /// 깔려 있는 글꼴과 그 목록의 쪽 넘기기(0은 쪽 번호)
-    FontAny(usize), FontPage(i32), ShareMenu, ShareOn, ShareCopy, ShareBig,
+    FontAny(usize), FontPage(i32), ShareMenu, ShareOn, ShareCopy, ShareBig, SharePin,
+    /// 판서를 담은 PDF 저장, 지난 판서 불러오기와 지우기
+    SaveDoc, OldLoad, OldErase,
 }
 
 struct App {
@@ -177,6 +181,8 @@ struct App {
     fx: presenter::Presenter,
     keys: shortcuts::Keys,
     pages: pages::Pages,
+    desk: desk::Desk,
+    saving: Option<save_pdf::Job>,
     tape: tape::Tape,
     export: Option<export::Job>,
     /// 저장하지 못한 GIF를 다시 저장할지 묻는 중
@@ -218,7 +224,7 @@ impl App {
             text_win: null_mut(), text_edit: null_mut(), text_font: null_mut(), text_brush: null_mut(),
             text_origin: (0.0, 0.0), text_px: 20.0, text_color: [0, 0, 0], text_old: None,
             toast_card: None, toast_alpha: 0, toast_path: None,
-            fx: Default::default(), keys: shortcuts::Keys::load(), pages: Default::default(), tape: Default::default(),
+            fx: Default::default(), keys: shortcuts::Keys::load(), pages: Default::default(), desk: Default::default(), saving: None, tape: Default::default(),
             export: None, export_asking: false, region: None, lesson: Default::default(), time: time_screen::TimeScreen::new(),
             share: Default::default(), font_page: 0,
         })
@@ -245,7 +251,8 @@ impl App {
     fn edited(&mut self) {
         if self.tape.playing.is_some() { self.tape.cancel_playback(); self.rebuild_base(); }
         self.tape.pending = self.tape.recording.is_some();
-        if self.pages.view.is_some() { self.pages.dirty = Some(std::time::Instant::now()); }
+        let dirty = if self.pages.view.is_some() { &mut self.pages.dirty } else { &mut self.desk.dirty };
+        *dirty = Some(std::time::Instant::now());
     }
 
     /// 판서를 바꾸기 직전 상태를 되돌리기 기록에 남긴다.
@@ -322,6 +329,7 @@ impl App {
 
     fn set_board(&mut self, b: Board) {
         self.board = b;
+        if self.pages.view.is_none() { self.desk.dirty = Some(std::time::Instant::now()); }
         self.redraw_all();
         self.refresh_toolbar();
     }
@@ -403,7 +411,9 @@ impl App {
             SetWindowPos(self.toolbar, null_mut(), r.left + 10, r.top + 10, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
             let (w, h) = tb_size(tb_scale(self.toolbar));
             let x = r.right - w - 8;
-            let y = r.top + ((r.bottom - r.top) - h).max(0) / 2;
+            // 자리가 있으면 최대화한 창의 닫기 버튼을 가리지 않게 제목줄 아래에 둔다
+            let (room, title) = (((r.bottom - r.top) - h).max(0), title(GetDpiForWindow(self.toolbar).max(96) as i32));
+            let y = r.top + (room / 2).max(title.min(room));
             render_toolbar(self, Some(POINT { x, y }));
         }
     }
@@ -447,6 +457,7 @@ impl App {
         self.settle();
         // PC를 끌 때는 시간이 몇 초뿐이라 오래 걸리는 GIF보다 판서를 먼저 저장한다
         pages::flush(self);
+        desk::save(self);
         export::finish(self, true);
         self.tape.commit(&self.shapes);
         self.tape.stop();
@@ -463,6 +474,7 @@ fn main() {
         let (file, at) = viewer_args(args);
         return pdf::run(file, at);
     }
+    if first.as_deref() == Some("--save-pdf") { std::process::exit(save_pdf::run(args)); }
     unsafe { run(first.as_deref() == Some("--share")); }
 }
 
@@ -506,6 +518,7 @@ unsafe fn run(share: bool) {
     let a = app();
 
     lesson::restore_options(a);
+    desk::start(a);
     a.setup_monitor();
     if a.lesson.gif { a.tape.start(&a.shapes); }
     diag::init(a);

@@ -1,6 +1,6 @@
 [package]
 name = "inkboard"
-version = "1.3.0"
+version = "1.4.0"
 edition = "2021"
 
 [features]
@@ -22,6 +22,7 @@ gif = "0.14"
 latex-rust = "3.1"
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 qrcodegen = "1.8"
+lopdf = { version = "0.48", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com",

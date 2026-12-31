@@ -124,10 +124,25 @@ struct Hub {
     wake: Condvar,
     stop: AtomicBool,
     links: AtomicUsize,
+    /// 보려는 사람에게 물을 암호
+    pin: Mutex<Option<String>>,
+    /// 틀린 암호는 한 번에 하나씩 천천히 답해, 차례로 넣어 보지 못하게 한다
+    wrong: Mutex<()>,
 }
 
 impl Hub {
     fn lock(&self) -> MutexGuard<'_, Shown> { self.shown.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    fn pin(&self) -> Option<String> { self.pin.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+
+    fn allows(&self, given: &str) -> bool {
+        if self.pin().is_none_or(|p| p == given) { return true; }
+        if !given.is_empty() {
+            let _one = self.wrong.lock().unwrap_or_else(|e| e.into_inner());
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        false
+    }
 
     fn viewers(&self) -> usize {
         let mut s = self.lock();
@@ -234,7 +249,10 @@ impl Hub {
             // 프록시가 앞에 붙인 경로는 보지 않는다
             match (method, path.rsplit('/').next().unwrap_or("")) {
                 ("get", "") => send("200 OK", "Content-Type: text/html; charset=utf-8\r\n", PAGE.as_bytes())?,
+                ("get", "frame") if !self.allows(arg("pin")) => send("403 Forbidden", "", b"")?,
                 ("get", "frame") => match self.next(arg("after").parse().unwrap_or(0), arg("id").get(..16).unwrap_or(arg("id")), HOLD) {
+                    // 기다리는 사이에 암호를 켰을 수 있다
+                    Some(_) if !self.allows(arg("pin")) => send("403 Forbidden", "", b"")?,
                     Some((seq, w, h, body)) => send("200 OK", &format!("Content-Type: application/octet-stream\r\nX-Frame: {seq},{w},{h}\r\n"), body.get().map_or(&[], |b| b))?,
                     None if self.stop.load(Relaxed) => return Ok(()),
                     None => to.write_all(format!("HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n{tail}\r\n").as_bytes())?,
@@ -265,7 +283,7 @@ impl Hub {
 struct Live { hub: Arc<Hub>, area: Arc<Mutex<RECT>>, url: String, port: u16, qr: Option<qrcodegen::QrCode> }
 
 impl Live {
-    fn start(area: RECT) -> Option<Self> {
+    fn start(area: RECT, pin: bool) -> Option<Self> {
         let on = if smoke::ON { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
         let (door, port) = PORTS.chain([0]).find_map(|p| {
             // Windows는 다른 프로그램이 127.0.0.1에만 열어 둔 번호도 내준다. 그러면 이 PC에서 열 때 그 프로그램이 나온다
@@ -275,7 +293,8 @@ impl Live {
             Some((door, port))
         })?;
         let url = format!("http://{}:{port}", address());
-        let live = Self { hub: Arc::default(), area: Arc::new(Mutex::new(area)), port, qr: qrcodegen::QrCode::encode_text(&url, qrcodegen::QrCodeEcc::Medium).ok(), url };
+        let mut live = Self { hub: Arc::default(), area: Arc::new(Mutex::new(area)), port, qr: None, url };
+        live.set_pin(pin);
         let hub = live.hub.clone();
         std::thread::Builder::new().spawn(move || hub.listen(door)).ok()?;
         #[cfg(windows)]
@@ -296,6 +315,16 @@ impl Live {
             std::thread::Builder::new().spawn(move || hub.watch(|| MAC_FRAME.lock().unwrap_or_else(|e| e.into_inner()).take())).ok()?;
         }
         Some(live)
+    }
+
+    /// 암호를 새로 정하거나 없앤다. QR 코드에는 암호를 함께 담아, 찍어서 열면 묻지 않는다
+    fn set_pin(&mut self, on: bool) {
+        // 표준 라이브러리의 해시는 운영체제가 준 난수로 시작한다
+        use std::hash::{BuildHasher, Hasher};
+        let pin = on.then(|| format!("{:06}", std::hash::RandomState::new().build_hasher().finish() % 1_000_000));
+        let link = pin.as_ref().map_or(self.url.clone(), |p| format!("{}/#{p}", self.url));
+        self.qr = qrcodegen::QrCode::encode_text(&link, qrcodegen::QrCodeEcc::Medium).ok();
+        *self.hub.pin.lock().unwrap_or_else(|e| e.into_inner()) = pin;
     }
 }
 
@@ -353,6 +382,8 @@ impl Share {
     pub fn on(&self) -> bool { self.live.is_some() }
     pub fn viewers(&self) -> usize { self.viewers }
 
+    pub fn pin(&self) -> Option<String> { self.live.as_ref()?.hub.pin() }
+
     pub fn url(&self) -> &str { self.live.as_ref().map_or("", |l| &l.url) }
 
     /// 주소 버튼에 쓸 글
@@ -389,12 +420,20 @@ pub unsafe fn toggle(a: &mut App) {
     if a.share.on() { stop(a); return; }
     #[cfg(target_os = "macos")]
     if !screen_access() { return warn(a.toolbar, "화면 기록 권한이 필요합니다.\n시스템 설정에서 Inkboard의 화면 기록을 허용한 뒤 앱을 다시 켜세요."); }
-    a.share = Share { live: Live::start(a.monitors[a.mon_idx]), ..Default::default() };
+    a.share = Share { live: Live::start(a.monitors[a.mon_idx], a.lesson.pin), ..Default::default() };
     let Some(live) = &a.share.live else { return warn(a.toolbar, "화면 공유를 시작하지 못했습니다.") };
     #[cfg(windows)]
     if smoke::ON { SetPropW(a.overlay, wide("InkSmoke.Port").as_ptr(), live.port as usize as _); }
     #[cfg(target_os = "macos")]
     let _ = live;
+}
+
+/// 암호를 물을지 바꾼다. 켤 때마다 새 암호가 되고, 고른 것은 다음에도 남는다
+pub unsafe fn toggle_pin(a: &mut App) {
+    a.lesson.pin = !a.lesson.pin;
+    if let Some(live) = &mut a.share.live { live.set_pin(a.lesson.pin); }
+    lesson::save_options(a);
+    render_flyout(a);
 }
 
 pub unsafe fn stop(a: &mut App) {
@@ -515,6 +554,21 @@ mod tests {
             assert!(head.contains(",64,48\r\n") && parts(&body) == [(0, 0, 64, 48)], "{head}");
         }
         assert_eq!(hub.viewers(), 2);
+        // 암호를 켜면 맞는 암호가 있어야 보인다
+        *hub.pin.lock().unwrap() = Some("012345".into());
+        let code = |t: &str| ask(port, t, "").0[9..12].to_string();
+        assert_eq!(["/", "/frame?id=a", "/frame?id=a&pin=12345", "/frame?id=a&pin=012345"].map(code), ["200", "403", "403", "200"]);
+        *hub.pin.lock().unwrap() = None;
+        // 답을 기다리는 사이에 암호를 켜도 새 화면은 나가지 않는다
+        let quiet = Arc::new(Hub::default());
+        let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (h, at) = (quiet.clone(), door.local_addr().unwrap().port());
+        std::thread::spawn(move || h.listen(door));
+        let waiting = std::thread::spawn(move || ask(at, "/frame?id=a", "").0);
+        while quiet.viewers() == 0 { std::thread::sleep(Duration::from_millis(5)); }
+        *quiet.pin.lock().unwrap() = Some("012345".into());
+        quiet.put(frame(64, 48, &[]));
+        assert!(waiting.join().unwrap().starts_with("HTTP/1.1 403"));
         assert!(ask(port, "/../secret", "").0.starts_with("HTTP/1.1 404"));
         // 연결 하나로 이어서 묻는다
         let mut link = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();

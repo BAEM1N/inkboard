@@ -194,6 +194,11 @@ impl TimeScreen {
             let size = 370. * scale;
             share.draw_qr(&mut pm, (x - size / 2., y - size / 2. - 5. * scale, size), 16. * scale);
             text::draw_ui(&mut pm, value, x, y + 235. * scale, 56. * scale, 0.5, normal);
+            if let Some(pin) = share.pin() {
+                text::draw_ui(&mut pm, &format!("암호 {pin}"), x, y + 292. * scale, 38. * scale, 0.5, blue);
+                text::draw_ui(&mut pm, "휴대전화로 찍으면 암호를 묻지 않습니다", x, y + 336. * scale, 23. * scale, 0.5, muted);
+                return pix;
+            }
             text::draw_ui(&mut pm, "휴대전화로 찍거나 브라우저에 주소를 입력하면 이 화면이 보입니다", x, y + 300. * scale, 23. * scale, 0.5, muted);
             return pix;
         }
@@ -290,7 +295,7 @@ impl TimeScreen {
                 .unwrap_or_default()
                 .as_secs())
         };
-        let key = format!("{value}{}", self.hint());
+        let key = format!("{value}{}{:?}", self.hint(), share.pin());
         if !force && key == self.last {
             return;
         }
