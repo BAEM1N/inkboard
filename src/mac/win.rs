@@ -211,6 +211,8 @@ pub struct Win {
     pub ns: *mut AnyObject,
     pub view: *mut AnyObject,
     pub img: *mut AnyObject,
+    /// 돋보기 테두리
+    ring: *mut AnyObject,
     tracking: *mut AnyObject,
     pub class: String,
     pub ex: u32,
@@ -310,7 +312,7 @@ pub unsafe fn CreateWindowExW(ex: u32, class: PCWSTR, _title: PCWSTR, style: u32
     let cname = from_wide(class);
     let rect = RECT { left: x, top: y, right: x + w.max(1), bottom: y + h.max(1) };
     let mut wv = Box::new(Win {
-        proc_: None, data: 0, ns: null_mut(), view: null_mut(), img: null_mut(), class: cname.clone(), ex, style, parent,
+        proc_: None, data: 0, ns: null_mut(), view: null_mut(), img: null_mut(), ring: null_mut(), class: cname.clone(), ex, style, parent,
         id: menu as isize, rect, timers: HashMap::new(), props: HashMap::new(), alive: true, edit: false,
         cursor: null_mut(), font: null_mut(), level: level_for(&cname), tracking: null_mut(),
     });
@@ -749,9 +751,30 @@ pub unsafe fn show_scaled(h: HWND, img: Option<*mut CGImage>, frame: NSRect, r: 
         }
         let _: () = msg_send![mask, setFrame: fr];
         let _: () = msg_send![mask, setCornerRadius: rad];
+        // 밝은 화면과 어두운 화면에서 모두 보이게 흰 선 바깥에 어두운 선을 겹친다(Windows는 `lens::round`)
+        if w.ring.is_null() {
+            let dark: *mut AnyObject = msg_send![class!(CALayer), layer];
+            w.ring = msg_send![class!(CALayer), layer];
+            for (l, c) in [(w.ring, (1.0, 1.0, 1.0)), (dark, (0.11, 0.118, 0.137))] {
+                let color = CGColorCreateSRGB(c.0, c.1, c.2, 1.0);
+                let _: () = msg_send![l, setBorderColor: color];
+                CGColorRelease(color);
+            }
+            let _: () = msg_send![w.ring, addSublayer: dark];
+            let _: () = msg_send![layer, addSublayer: w.ring];
+        }
+        let subs: *mut AnyObject = msg_send![w.ring, sublayers];
+        let dark: *mut AnyObject = msg_send![subs, firstObject];
+        let whole = NSRect::new(NSPoint::new(0.0, 0.0), fr.size);
+        for (l, at, width) in [(w.ring, fr, rad / 35.0), (dark, whole, rad / 70.0)] {
+            let _: () = msg_send![l, setFrame: at];
+            let _: () = msg_send![l, setCornerRadius: rad];
+            let _: () = msg_send![l, setBorderWidth: width];
+        }
     } else {
         let _: () = msg_send![layer, setMask: null_mut::<AnyObject>()];
     }
+    if !w.ring.is_null() { let _: () = msg_send![w.ring, setHidden: circle.is_none()]; }
     let _: () = msg_send![class!(CATransaction), commit];
     let _: () = msg_send![w.ns, setAlphaValue: 1.0f64];
 }

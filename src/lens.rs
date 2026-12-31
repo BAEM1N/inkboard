@@ -314,13 +314,22 @@ fn band(f: &Frame, out: &mut [u8], w: usize, z: f32, cols: &[(usize, usize, u16)
     }
 }
 
-/// 원 밖을 투명하게, 가장자리 한 픽셀은 부드럽게
+/// 원 밖을 투명하게, 가장자리 한 픽셀은 부드럽게 하고 원 안쪽에 테두리를 두른다. 밝은 화면과 어두운 화면에서 모두 보이게 바깥은 어둡고 안은 희다(맥은 `show_scaled`).
 fn round(out: &mut [u8], w: usize, (cx, cy, r): (i32, i32, i32)) {
+    let ring = r as f32 / 70.;
     for (y, line) in out.chunks_exact_mut(w * 4).enumerate() {
         let dy = y as f32 + 0.5 - cy as f32;
         for (x, px) in line.chunks_exact_mut(4).enumerate() {
             let dx = x as f32 + 0.5 - cx as f32;
-            let k = (r as f32 - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0., 1.);
+            let deep = r as f32 - (dx * dx + dy * dy).sqrt();
+            let k = (deep + 0.5).clamp(0., 1.);
+            if k > 0. && deep < 2. * ring + 0.5 {
+                let (white, dark) = ((2. * ring - deep + 0.5).clamp(0., 1.), (ring - deep + 0.5).clamp(0., 1.));
+                for (c, d) in px.iter_mut().zip([35., 30., 28.]) {
+                    let v = *c as f32 + (255. - *c as f32) * white;
+                    *c = (v + (d - v) * dark) as u8;
+                }
+            }
             if k < 1. {
                 for c in px { *c = (*c as f32 * k) as u8; }
             }
@@ -354,6 +363,14 @@ mod tests {
         let mut out = vec![255u8; 40 * 40 * 4];
         round(&mut out, 40, (20, 20, 15));
         assert_eq!((out[3], out[(20 * 40 + 20) * 4 + 3]), (0, 255));
+        // 흰 화면에는 어두운 선이, 검은 화면에는 흰 선이 보인다
+        for (back, seen) in [(255u8, 35), (0, 255)] {
+            let mut out = [back, back, back, 255].repeat(300 * 300);
+            round(&mut out, 300, (150, 150, 140));
+            let line: Vec<_> = (0..150).map(|x| [out[(150 * 300 + x) * 4], out[(150 * 300 + x) * 4 + 3]]).collect();
+            assert_eq!((line[5], line[149]), ([0, 0], [back, 255]));
+            assert!(line[11..16].contains(&[seen, 255]), "{:?}", &line[8..18]);
+        }
     }
 
     /// 모니터 밖의 창으로 실제 화면을 읽는다: cargo test --release -- --ignored live --nocapture

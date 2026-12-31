@@ -7,7 +7,11 @@ use std::{
 };
 
 type Ink = Vec<Rc<Shape>>;
-const FILE: &str = "last-recording.json";
+/// 마지막 녹화를 남기는 파일. 시험은 여럿이 한꺼번에 돌므로 저마다 다른 이름을 쓴다
+fn file() -> String {
+    if cfg!(test) { return format!("last-recording-{:?}.json", std::thread::current().id()); }
+    "last-recording.json".into()
+}
 
 /// `ms` 시각에 `at` 자리의 도형 `remove`개를 빼고 `insert`를 넣는다.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -44,11 +48,11 @@ fn has_ink(edits: &[Edit]) -> bool { edits.iter().any(|e| !e.insert.is_empty()) 
 
 fn save(edits: Vec<Edit>) -> bool {
     let faces = text::faces_in(edits.iter().flat_map(|e| &e.insert));
-    serde_json::to_vec(&Saved { faces, edits }).is_ok_and(|v| config::save(FILE, v))
+    serde_json::to_vec(&Saved { faces, edits }).is_ok_and(|v| config::save(&file(), v))
 }
 
 fn load() -> Option<Vec<Edit>> {
-    let s = config::read(FILE)?;
+    let s = config::read(&file())?;
     // 1.2.0까지는 글꼴 이름 없이 목록만 적었다
     let Ok(mut saved) = serde_json::from_str::<Saved>(&s) else { return serde_json::from_str(&s).ok() };
     text::restore(saved.edits.iter_mut().flat_map(|e| &mut e.insert), &saved.faces);
@@ -56,8 +60,8 @@ fn load() -> Option<Vec<Edit>> {
 }
 
 /// 남겨 둔 재생 기록이 있는지, 그리고 지우기
-pub fn kept() -> bool { config::dir().join(FILE).exists() }
-pub fn forget() { config::remove(FILE); }
+pub fn kept() -> bool { config::dir().join(file()).exists() }
+pub fn forget() { config::remove(&file()); }
 
 impl Tape {
     fn segment(&self) -> Vec<Edit> {
@@ -289,13 +293,13 @@ mod tests {
 
     #[test]
     fn saved_recording_survives_an_empty_one() {
-        config::remove(FILE);
+        config::remove(&file());
         let mut t = Tape::default();
         assert!(!t.play());
         let text = Rc::new(Shape { tool: Tool::Text, width: 20., pts: vec![(5., 5.), (9., 9.)], color: [0; 3], font: 0, rich: false, text: "가".into() });
         t.start(&[stroke(1.), text]);
         t.stop();
-        let saved: Saved = serde_json::from_str(&config::read(FILE).unwrap()).unwrap();
+        let saved: Saved = serde_json::from_str(&config::read(&file()).unwrap()).unwrap();
         assert_eq!((saved.edits.len(), saved.faces[0].as_str()), (1, text::DEFAULT_FACE));
         // 아무것도 그리지 않고 끄면 앞서 남긴 녹화가 남는다
         t.start(&[]);
@@ -303,10 +307,10 @@ mod tests {
         t.stop();
         assert!(t.play() && t.visible(&vec![]).len() == 2);
         // 1.2.0이 남긴 파일
-        config::save(FILE, r#"[{"ms":0,"at":0,"remove":0,"insert":[{"tool":"Pen","color":[1,2,3],"width":3.0,"pts":[[1.0,2.0]],"text":"","font":0}]}]"#);
+        config::save(&file(), r#"[{"ms":0,"at":0,"remove":0,"insert":[{"tool":"Pen","color":[1,2,3],"width":3.0,"pts":[[1.0,2.0]],"text":"","font":0}]}]"#);
         assert!(t.play() && t.visible(&vec![])[0].color == [1, 2, 3]);
-        config::save(FILE, r#"[{"ms":0,"at":0,"remove":0,"insert":[]}]"#);
+        config::save(&file(), r#"[{"ms":0,"at":0,"remove":0,"insert":[]}]"#);
         assert!(!t.play());
-        config::remove(FILE);
+        config::remove(&file());
     }
 }
