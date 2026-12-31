@@ -132,6 +132,8 @@ try:
     V = wait(lambda: find('InkboardPdf'), 8)
     u.SetPropW.argtypes = [W.HWND, W.LPCWSTR, W.HANDLE]
     wait(lambda: (u.GetPropW(V, 'Inkboard.Page.v2') or 0) >> 32, 8)
+    # 실제 모니터 배치와 관계없이 판서 화면을 덮게 한다
+    u.SetWindowPos(V, None, 0, 0, 2560, 1440, 0x14)
     time.sleep(0.6)
     notes = os.path.join(CFG, 'notes')
     shutil.rmtree(notes, ignore_errors=True)
