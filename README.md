@@ -11,12 +11,11 @@
   <a href="docs/Home.md">사용 설명서</a> ·
   <a href="docs/기능-데모.md">기능 데모</a> ·
   <a href="docs/단축키.md">단축키</a> ·
-  <a href="docs/변경-사항.md">변경 사항</a> ·
-  <a href="docs/Demo-in-English.md">English demo</a>
+  <a href="docs/변경-사항.md">변경 사항</a>
 </p>
 
 <p align="center">
-  <a href="docs/기능-데모.md"><img src="docs/demo/inkboard-demo-ko.gif" alt="RAG와 Agent 강의에서 Inkboard 기능을 차례로 쓰는 데모"></a>
+  <a href="docs/기능-데모.md"><img src="docs/demo/inkboard-demo.gif" alt="RAG와 Agent 강의에서 Inkboard 기능을 차례로 쓰는 데모"></a>
 </p>
 
 ## 할 수 있는 일

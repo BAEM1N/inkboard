@@ -1,5 +1,5 @@
 """기능 데모(docs/demo)의 GIF와 장면 그림을 실제 앱 화면에서 만든다. 숨은 데스크톱에서 돌아서 사용자의 화면과 설정은 건드리지 않는다.
-사용: python -X utf8 tests/smoke/demo.py ko|en [그림 폴더]   폴더를 주지 않으면 docs/demo. 단축키가 겹치므로 Inkboard를 끄고 한 언어씩 돌린다. run.py로 시험용 실행 파일을 먼저 만든다
+사용: python -X utf8 tests/smoke/demo.py [그림 폴더]   폴더를 주지 않으면 docs/demo. 단축키가 겹치므로 Inkboard를 끄고 돌린다. run.py로 시험용 실행 파일을 먼저 만든다
 Pillow, PyMuPDF, ffmpeg, Edge가 필요하다. 숨은 데스크톱에서는 화면을 읽을 수 없어 돋보기, 화면 확대, 공유받는 화면은 앱과 같은 계산으로 합성하고 마우스 포인터도 그려 넣는다."""
 
 import glob, math, os, re, shutil, subprocess, sys
@@ -10,10 +10,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = Path(here).parents[1]
-KO = sys.argv[1] == 'ko'
-LANG = 'ko' if KO else 'en'
-docs = Path(sys.argv[2] if len(sys.argv) > 2 else root / 'docs/demo').resolve()
-sys.argv = [sys.argv[0], str(root / 'target/smoke/release/inkboard.exe'), 'Demo' + LANG]
+docs = Path(sys.argv[1] if len(sys.argv) > 1 else root / 'docs/demo').resolve()
+sys.argv = [sys.argv[0], str(root / 'target/smoke/release/inkboard.exe'), 'Demo']
 src = open(os.path.join(here, 'smoke.py'), encoding='utf-8').read()
 exec(compile(src[: src.index('\napp = start()')], 'smoke.py', 'exec'))
 src = open(os.path.join(here, 'doc_shots.py'), encoding='utf-8').read()
@@ -21,24 +19,17 @@ exec(compile(src[src.index('class REGION') : src.index('NAMES = [')], 'doc_shots
 HAND['k'] = [[(1, 0), (1, 18)], [(9, 7), (2, 12), (10, 18)]]
 put('toolbar_scale.txt', '1')
 
-
-def two(ko, en):
-    return ko if KO else en
-
-
 EDGE = r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-pdf = os.path.join(HOME, two('RAG와 Agent.pdf', 'RAG and Agents.pdf'))
-lesson = Path(HOME, 'lesson.html')
-text = Path(here, 'demo-lesson.html').read_text(encoding='utf-8')
-lesson.write_text(re.sub(r'\[\[(.*?)\|(.*?)\]\]', lambda m: two(*m.groups()), text), encoding='utf-8')
+pdf = os.path.join(HOME, 'RAG와 Agent.pdf')
+lesson = Path(here, 'demo-lesson.html')
 subprocess.run([EDGE, '--headless=new', '--disable-gpu', f'--user-data-dir={HOME}\\edge', '--no-pdf-header-footer', f'--print-to-pdf={pdf}', lesson.as_uri()], capture_output=True, timeout=40)
 assert os.path.exists(pdf), '예시 PDF를 만들지 못함'
 original = open(pdf, 'rb').read()
 
 FRAMES = Path(HOME, 'frames')
 FRAMES.mkdir()
-(docs / LANG).mkdir(parents=True, exist_ok=True)
-for old in (docs / LANG).glob('*.png'):
+docs.mkdir(parents=True, exist_ok=True)
+for old in docs.glob('*.png'):
     old.unlink()
 frames, title, mouse = [], ['', ''], [1300, 700]
 V = viewer = app = None
@@ -117,7 +108,7 @@ def snap(ms=110, keep=None, near=None, im=None, arrow=True):
             x = min(max((l + r_ - w) // 2, 0), 2560 - w)
             y = min(max((t + b - h) // 2, 0), 1440 - h)
             part = im.crop((x, y, x + w, y + h))
-        part.resize((1200, 675), Image.LANCZOS).quantize(200, dither=0).save(docs / LANG / f'{keep}.png', optimize=True)
+        part.resize((1200, 675), Image.LANCZOS).quantize(200, dither=0).save(docs / f'{keep}.png', optimize=True)
     out = Image.new('RGB', (1280, 776), (28, 60, 131))
     out.paste(im.resize((1280, 720), Image.LANCZOS), (0, 0))
     d = ImageDraw.Draw(out)
@@ -129,8 +120,8 @@ def snap(ms=110, keep=None, near=None, im=None, arrow=True):
     frames.append((file.name, ms))
 
 
-def scene(ko, en):
-    title[:] = two(ko, en)
+def scene(*words):
+    title[:] = words
     print('·', title[0], flush=True)
 
 
@@ -292,7 +283,7 @@ def browser(im):
     out = Image.new('RGB', (2560, 1440), (226, 230, 239))
     d = ImageDraw.Draw(out)
     d.rounded_rectangle((250, 110, 2310, 1330), 18, fill=(43, 46, 53))
-    d.text((290, 150), two('수강생 브라우저', "Attendee's browser"), 'white', ImageFont.truetype(r'C:\Windows\Fonts\malgun.ttf', 34), anchor='lm')
+    d.text((290, 150), '수강생 브라우저', 'white', ImageFont.truetype(r'C:\Windows\Fonts\malgun.ttf', 34), anchor='lm')
     out.paste(im.convert('RGB').resize((2020, 1136), Image.LANCZOS), (270, 185))
     return out
 
@@ -301,28 +292,28 @@ def browser(im):
 
 
 def on_board():
-    scene(('보드', '화이트보드를 켜고 수업을 시작'), ('Whiteboard', 'Start the class on a blank board'))
+    scene('보드', '화이트보드를 켜고 수업을 시작')
     choose('BoardGroup', 'Board', 'Board:W', '01-board')
     snap(700)
-    scene(('GIF 함께 저장 · 도형 자동 보정', '설정에서 켜기'), ('Record GIF · Shape correction', 'Turn them on in settings'))
+    scene('GIF 함께 저장 · 도형 자동 보정', '설정에서 켜기')
     more()
     fly('More', 'Lesson:29')
     snap(500)
     fly('More', 'Lesson:25')
     snap(1000, '02-settings', F)
-    scene(('글꼴', '판서에 쓸 글꼴 고르기'), ('Font', 'Pick a font for typed notes'))
+    scene('글꼴', '판서에 쓸 글꼴 고르기')
     fly('More', 'FontMenu')
     time.sleep(0.2)
     fly('Font', 'Font:4')
     time.sleep(0.2)
     snap(1000, '03-font', F)
     shut()
-    scene(('글자', '마크다운으로 제목 쓰기'), ('Text', 'Type a heading in Markdown'))
+    scene('글자', '마크다운으로 제목 쓰기')
     tb('Color:6')
     size(4)
     tool('Text')
-    type_text(two('# 오늘 배울 것: RAG와 Agent', '# Today: RAG and Agents'), 90, 50, '04-text')
-    scene(('도형 자동 보정', '손으로 대충 그리면 반듯하게'), ('Shape correction', 'Rough shapes become clean'))
+    type_text('# 오늘 배울 것: RAG와 Agent', 90, 50, '04-text')
+    scene('도형 자동 보정', '손으로 대충 그리면 반듯하게')
     size(2)
     tool('Pen')
     tb('Color:3')
@@ -331,7 +322,7 @@ def on_board():
     ink(rough(780, 400, 240, 120))
     tb('Color:5')
     ink([at(600 + 120 * math.cos(-1.6 + i * 0.157), 240 + 58 * math.sin(-1.6 + i * 0.157) + i % 3) for i in range(41)])
-    scene(('화살표 · 글자', '설명 덧붙이기'), ('Arrows and text', 'Add explanations'))
+    scene('화살표 · 글자', '설명 덧붙이기')
     tb('Color:6')
     size(4)
     tool('Text', show=False)
@@ -345,15 +336,15 @@ def on_board():
     tb('Color:6')
     size(3)
     tool('Text', show=False)
-    type_text(two('- 문서를 찾아서 답한다', '- Finds documents, then answers'), 180, 550)
-    type_text(two('- 도구를 쓰며 일한다', '- Gets work done with tools'), 780, 550)
+    type_text('- 문서를 찾아서 답한다', 180, 550)
+    type_text('- 도구를 쓰며 일한다', 780, 550)
     time.sleep(0.5)
     snap(1400, '06-arrow')
 
 
 def replay():
     """캡처하면 그때까지 쓴 것이 재생의 첫 화면이 되므로 캡처보다 먼저 한다"""
-    scene(('최근 판서 재생', '쓴 순서대로 다시 보기'), ('Replay', 'Watch the notes being written again'))
+    scene('최근 판서 재생', '쓴 순서대로 다시 보기')
     notes = (0, 100, 2400, 1440)  # 녹화 알림과 툴바는 빼고 견준다
 
     def same(a, b):  # 글자 가장자리의 한두 점은 다시 그릴 때 달라질 수 있다
@@ -372,14 +363,14 @@ def replay():
 
 
 def capture():
-    scene(('캡처', '화면은 PNG로, 판서 과정은 GIF로 저장'), ('Capture', 'The screen as PNG, the writing as GIF'))
+    scene('캡처', '화면은 PNG로, 판서 과정은 GIF로 저장')
     key(1)
     check(bool(wait(lambda: glob.glob(SHOTS + '/*.gif') and shots(), 10)), 'PNG와 GIF 저장')
     wait(toast, 3)
     time.sleep(0.3)
     snap(1500, '08-capture')
     wait(lambda: not toast(), 6)
-    scene(('영역 캡처', '끌어서 필요한 곳만'), ('Area capture', 'Drag over the part you need'))
+    scene('영역 캡처', '끌어서 필요한 곳만')
     n = shots()
     key(31)
     w = wait(lambda: find('InkboardRegion'), 4)
@@ -401,11 +392,11 @@ def capture():
 
 
 def restart():
-    scene(('다크보드', '판서는 그대로, 바탕만 바꾸기'), ('Dark board', 'Same notes, darker background'))
+    scene('다크보드', '판서는 그대로, 바탕만 바꾸기')
     choose('BoardGroup', 'Board', 'Board:D')
     time.sleep(0.3)
     snap(1100, '10-dark')
-    scene(('지난 판서', '앱을 껐다 켜도 불러오기'), ('Previous notes', 'Bring them back after a restart'))
+    scene('지난 판서', '앱을 껐다 켜도 불러오기')
     time.sleep(0.6)
     u.PostMessageW(T, 0x10, 0, 0)
     check(k.WaitForSingleObject(app.p, 6000) == 0, '앱 종료')
@@ -420,7 +411,7 @@ def restart():
     shut()
     time.sleep(0.3)
     snap(1200, '11-previous-b')
-    scene(('전체 삭제', '보드를 비우고 PDF로'), ('Clear all', 'Empty the board and move to the PDF'))
+    scene('전체 삭제', '보드를 비우고 PDF로')
     tb('Clear')
     snap(600)
     choose('BoardGroup', 'Board', 'Board:T', show=False)
@@ -428,7 +419,7 @@ def restart():
 
 def open_pdf():
     global viewer, V, X, Y, Z
-    scene(('PDF 열기', '쪽마다 판서를 따로 저장'), ('Open a PDF', 'Notes are kept separately for each page'))
+    scene('PDF 열기', '쪽마다 판서를 따로 저장')
     more()
     over('More', 'OpenPdf')
     snap(900, '12-open-a', F)
@@ -453,35 +444,35 @@ def on_rag():
         y = (r.y0 + r.y1) * 2 / 3
         straight((r.x0 * 4 / 3 + 3, y), (r.x1 * 4 / 3 - 2, y))
 
-    scene(('형광펜', '질문과 가까운 조각 표시'), ('Highlighter', 'Mark the chunks closest to the question'))
+    scene('형광펜', '질문과 가까운 조각 표시')
     tool('Highlighter')
     size(4)
     tb('Color:4')
-    mark(two('취업규칙 제15조 연차', 'Leave policy, Article 15'))
-    mark(two('휴가 신청 방법', 'How to request leave'))
+    mark('취업규칙 제15조 연차')
+    mark('휴가 신청 방법')
     snap(500, '13-highlighter')
-    scene(('펜', '손글씨로 k = 2'), ('Pen', 'Write k = 2 by hand'))
+    scene('펜', '손글씨로 k = 2')
     tool('Pen', show=False)
     size(2)
     tb('Color:2')
     write('k = 2', 1090, 485)
     snap(500, '14-pen')
-    scene(('직선', '빠지는 조각 지우기'), ('Line', 'Cross out the chunk that is dropped'))
+    scene('직선', '빠지는 조각 지우기')
     tool('Line')
     straight((606, 581), (1050, 581))
     snap(500, '15-line')
-    scene(('원', '끌어서 그리기'), ('Ellipse', 'Drag to draw'))
+    scene('원', '끌어서 그리기')
     tool('Ellipse')
     straight((545, 548), (775, 652))
     snap(700, '16-ellipse')
-    scene(('선택 · 이동 · 크기 조절', '잘못 놓은 원을 벡터 DB로'), ('Select, move, resize', 'Move the ellipse onto the vector DB'))
+    scene('선택 · 이동 · 크기 조절', '잘못 놓은 원을 벡터 DB로')
     tb('Tool:Select')
     snap(400)
     ink([at(*q) for q in [(660, 652), (600, 630), (540, 608), (480, 588), (401, 562)]], '17-select')
     gap = 6 * u.GetDpiForWindow(T) / 96  # 손잡이는 도형에서 조금 떨어져 있다
     a, b = at(516, 562), at(527, 573)
     ink([(a[0] + gap + (b[0] - a[0]) * i / 8, a[1] + gap + (b[1] - a[1]) * i / 8) for i in range(9)])
-    scene(('색 바꾸기', '고른 도형의 색만 바꾸기'), ('Recolor', 'Change only the selected shape'))
+    scene('색 바꾸기', '고른 도형의 색만 바꾸기')
     tb('Color:7')
     wait(lambda: u.IsWindowVisible(F), 2)
     fly('Color', 'Preset:9')
@@ -489,13 +480,13 @@ def on_rag():
     snap(900, '18-color')
     tb('Color:7')
     hover('Clear')
-    scene(('수식', '글자 상자에 LaTeX로'), ('Math', 'Type LaTeX in a text box'))
+    scene('수식', '글자 상자에 LaTeX로')
     tool('Text', show=False)
     tb('Color:2')
     size(4)
     type_text(r'$\cos\theta=\frac{q\cdot d}{\|q\|\|d\|}$', 600, 340, '19-math-a')
     snap(500, '19-math-b')
-    scene(('지우개', '닿은 획을 통째로 지우기'), ('Eraser', 'Removes every stroke it touches'))
+    scene('지우개', '닿은 획을 통째로 지우기')
     size(2)
     tool('Pen', show=False)
     draw((90, 380), (130, 350), (170, 390), (210, 350), (250, 390))
@@ -503,12 +494,12 @@ def on_rag():
     tb('Tool:Eraser')
     draw((170, 330), (172, 370), (170, 410))
     snap(600, '20-erase-b')
-    scene(('되돌리기 · 다시 실행', '지운 획을 되살렸다가 다시 지우기'), ('Undo · Redo', 'Bring the stroke back, then remove it again'))
+    scene('되돌리기 · 다시 실행', '지운 획을 되살렸다가 다시 지우기')
     tb('Undo')
     snap(800, '21-undo')
     tb('Redo')
     snap(700)
-    scene(('판서 숨기기', '원래 자료만 보고, 다시 누르면 돌아오기'), ('Hide notes', 'Show the page alone, then press again'))
+    scene('판서 숨기기', '원래 자료만 보고, 다시 누르면 돌아오기')
     tb('Visible')
     time.sleep(0.2)
     snap(1000, '22-hide')
@@ -517,14 +508,14 @@ def on_rag():
 
 
 def on_agent():
-    scene(('커서', '판서는 두고 PDF 조작, 쪽 넘기기'), ('Pointer', 'Keep the notes and turn the page'))
+    scene('커서', '판서는 두고 PDF 조작, 쪽 넘기기')
     tb('Tool:Cursor')
     snap(400)
     look(*at(700, 400))
     snap(400)
     turn(2)
     snap(900, '23-cursor')
-    scene(('Agent 실행 순서', '쪽이 바뀌면 판서도 따로'), ('How an agent runs', 'Each page has its own notes'))
+    scene('Agent 실행 순서', '쪽이 바뀌면 판서도 따로')
     tool('Pen', show=False)
     size(2)
     tb('Color:2')
@@ -534,9 +525,9 @@ def on_agent():
     draw((390, 350), (404, 326), (424, 346))
     size(4)
     tool('Text', show=False)
-    type_text(two('결과를 보고 다시 계획', 'Check the result, plan again'), two(525, 490), 412)
+    type_text('결과를 보고 다시 계획', 525, 412)
     snap(600, '24-agent')
-    scene(('사각형 · 점선', '사람이 확인할 단계 표시'), ('Rectangle · Dashed line', 'Mark the step a person approves'))
+    scene('사각형 · 점선', '사람이 확인할 단계 표시')
     tb('Color:6')
     size(2)
     tool('Rect')
@@ -545,9 +536,9 @@ def on_agent():
     straight((604, 576), (860, 576))
     size(4)
     tool('Text', show=False)
-    type_text(two('실행 전에 사람이 확인', 'A person approves first'), 872, 562)
+    type_text('실행 전에 사람이 확인', 872, 562)
     snap(1200, '25-rectangle')
-    scene(('쪽마다 따로 저장', '1쪽으로 돌아가도 그대로'), ('Saved per page', 'Page 1 is just as you left it'))
+    scene('쪽마다 따로 저장', '1쪽으로 돌아가도 그대로')
     time.sleep(0.4)
     turn(1)
     snap(1100, '26-page')
@@ -555,7 +546,7 @@ def on_agent():
 
 def present():
     global zoom
-    scene(('스포트라이트', '설명할 곳만 밝게'), ('Spotlight', 'Light up only what you are explaining'))
+    scene('스포트라이트', '설명할 곳만 밝게')
     hover('PointerMenu')
     wait(lambda: u.IsWindowVisible(F), 2)
     snap(700)
@@ -567,14 +558,14 @@ def present():
         snap(350, arrow=False)
     snap(900, '27-spotlight', arrow=False)
     zoom = 2.0
-    scene(('돋보기', '작은 글자 크게 보기'), ('Magnifier', 'Enlarge small text'))
+    scene('돋보기', '작은 글자 크게 보기')
     key(18)
     for p in ((1140, 280), (900, 430), (680, 492)):
         look(*at(*p))
         time.sleep(0.15)
         snap(350, arrow=False)
     snap(1000, '28-magnifier', arrow=False)
-    scene(('화면 확대', '화면 전체를 2배로'), ('Screen zoom', 'Double the whole screen'))
+    scene('화면 확대', '화면 전체를 2배로')
     look(*at(640, 540))
     key(19)
     time.sleep(0.3)
@@ -584,7 +575,7 @@ def present():
 
 
 def rest():
-    scene(('시계', '쉬는 시간 문구 넣기'), ('Clock', 'Add a message for the break'))
+    scene('시계', '쉬는 시간 문구 넣기')
     key(26)
     w = wait(lambda: find('InkboardTime'), 2)
     time.sleep(0.3)
@@ -594,14 +585,14 @@ def rest():
     box = wait(lambda: find('InkboardNoteBox'), 2)
     check(bool(box), '문구 상자')
     edit = u.FindWindowExW(box, None, 'Edit', None)
-    for c in two('쉬는 시간', 'Break'):
+    for c in '쉬는 시간':
         send(edit, 0x102, ord(c))
     send(edit, 0x100, 0x1B, 0)
     wait(lambda: not find('InkboardNoteBox'), 2)
     look(1300, 1000)
     time.sleep(0.3)
     snap(1200, '30-clock')
-    scene(('타이머', '5분 뒤 다시 시작'), ('Timer', 'Back in five minutes'))
+    scene('타이머', '5분 뒤 다시 시작')
     key(27)
     time.sleep(0.3)
     snap(900)
@@ -617,7 +608,7 @@ def rest():
 
 def share():
     global hide
-    scene(('화면 공유', '같은 망의 브라우저에서 보기'), ('Screen sharing', 'Watch from a browser on the same network'))
+    scene('화면 공유', '같은 망의 브라우저에서 보기')
     more()
     over('More', 'ShareMenu')
     snap(700)
@@ -633,7 +624,7 @@ def share():
     port = u.GetPropW(O, 'InkSmoke.Port')
     check(bool(port), '공유 시작')
     shut()
-    title[1] = two('수강생 브라우저에 보이는 화면', 'What attendees see')
+    title[1] = '수강생 브라우저에 보이는 화면'
     snap(1500, '32-share-b', im=browser(screen()), arrow=False)
     more()
     fly('More', 'ShareMenu')
@@ -641,28 +632,28 @@ def share():
     fly('Shared', 'SharePin')
     page = os.path.join(HOME, 'pin.png')
     subprocess.run([EDGE, '--headless=new', '--disable-gpu', f'--user-data-dir={HOME}\\edge', '--window-size=1280,720', '--hide-scrollbars', '--timeout=4000', f'--screenshot={page}', f'http://127.0.0.1:{port}/'], capture_output=True, timeout=30)
-    title[1] = two('암호를 켜면 여섯 자리를 물음', 'With a code on, attendees enter six digits')
+    title[1] = '암호를 켜면 여섯 자리를 물음'
     snap(1200, '32-share-c', im=browser(Image.open(page)), arrow=False)
     fly('Shared', 'ShareOn')
     shut()
 
 
 def finish():
-    scene(('툴바 크기', '80%부터 130%까지'), ('Toolbar size', 'From 80% to 130%'))
+    scene('툴바 크기', '80%부터 130%까지')
     more()
     fly('More', 'UiScale:4')
     time.sleep(0.3)
     snap(900, '33-size', F)
     fly('More', 'UiScale:1')
     time.sleep(0.3)
-    scene(('단축키', '원하는 조합으로 바꾸기'), ('Shortcuts', 'Set your own key combinations'))
+    scene('단축키', '원하는 조합으로 바꾸기')
     fly('More', 'Shortcuts', post=True)
     w = wait(lambda: find('InkboardShortcuts'), 3)
     time.sleep(0.4)
     snap(1100, '34-shortcuts', w)
     u.PostMessageW(w, 0x10, 0, 0)
     time.sleep(0.3)
-    scene(('판서 담아 PDF로 저장', '원본은 그대로, 판서가 담긴 새 PDF'), ('Save PDF with notes', 'A new PDF; the original is untouched'))
+    scene('판서 담아 PDF로 저장', '원본은 그대로, 판서가 담긴 새 PDF')
     more()
     over('More', 'SaveDoc')
     snap(900, '35-save-a', F)
@@ -676,14 +667,14 @@ def finish():
     made = os.path.join(SHOTS, f'{Path(pdf).stem} (판서).pdf')
     check(os.path.exists(made) and open(pdf, 'rb').read() == original, '판서 PDF가 생기고 원본은 그대로')
     book = pymupdf.open(made)
-    check(len(book) == 2 and two('벡터 DB', 'Vector DB') in book[0].get_text(), '원래 글자를 찾을 수 있음')
+    check(len(book) == 2 and '벡터 DB' in book[0].get_text(), '원래 글자를 찾을 수 있음')
     both = Image.new('RGB', (2560, 1440), (226, 230, 239))
     for i, p in enumerate(book):
         m = p.get_pixmap(dpi=200)
         both.paste(Image.frombytes('RGB', (m.width, m.height), m.samples).resize((1220, 686), Image.LANCZOS), (40 + i * 1260, 377))
-    title[1] = two('저장된 PDF', 'The saved PDF')
+    title[1] = '저장된 PDF'
     snap(2000, '35-save-b', im=both, arrow=False)
-    scene(('모든 쪽 판서 지우기', '지우기 전에 한 번 묻기'), ('Clear every page', 'Asks before deleting'))
+    scene('모든 쪽 판서 지우기', '지우기 전에 한 번 묻기')
     more()
     fly('More', 'ClearDoc', post=True)
     d = wait(dialog, 5)
@@ -703,13 +694,13 @@ finally:
     for p in (viewer, app):
         if p and code(p) == 259:
             k.TerminateProcess(p.p, 0)
-text = Path(root, 'docs', two('기능-데모.md', 'Demo-in-English.md')).read_text(encoding='utf-8')
-want, have = set(re.findall(rf'demo/{LANG}/([\w-]+)\.png', text)), {p.stem for p in (docs / LANG).glob('*.png')}
+text = Path(root, 'docs', '기능-데모.md').read_text(encoding='utf-8')
+want, have = set(re.findall(r'demo/([\w-]+)\.png', text)), {p.stem for p in docs.glob('*.png')}
 check(want == have, f'설명서의 그림과 맞음 {sorted(want ^ have)}')
 if not fails:
     last = frames[-1][0]
     (FRAMES / 'list.txt').write_text(''.join(f"file '{f}'\nduration {ms / 1000}\n" for f, ms in frames) + f"file '{last}'\n")
     palette = 'fps=10,scale=1000:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle'
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-i', 'list.txt', '-vf', palette, str(docs / f'inkboard-demo-{LANG}.gif')], cwd=FRAMES, check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-i', 'list.txt', '-vf', palette, str(docs / 'inkboard-demo.gif')], cwd=FRAMES, check=True)
 print(f'{sum(ms for _, ms in frames) / 1000:.0f}초, 결과:', '모두 통과' if not fails else fails)
 sys.exit(bool(fails))
