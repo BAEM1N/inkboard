@@ -98,6 +98,7 @@ toolbar · hotkeys · tray → main의 App → 위의 모든 것
 | `python -X utf8 tests/smoke/run.py` | 실제 창을 숨은 데스크톱에 띄워 조작한다(Windows). [설명](../tests/smoke/README.md) |
 | `python -X utf8 tests/smoke/setup_check.py` | 설치, 업데이트, 제거(Windows). `installer`를 고쳤으면 돌린다 |
 | `cargo test --release -- --ignored live --nocapture` | 실제 화면을 읽는 확대 기능(Windows) |
+| `python -X utf8 tests/smoke/doc_shots.py` | 설명서의 툴바, 설정, PDF 그림을 실제 앱 화면에서 다시 만든다(Windows). `run.py`를 먼저 돌린다 |
 | `INKBOARD_SHOTS=폴더 cargo test --release pictures` | 패널 모양을 그림으로 남기고 버튼 자리표를 다시 만든다 |
 
 ## 코드 지도
