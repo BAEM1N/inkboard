@@ -51,6 +51,7 @@ toolbar · hotkeys · tray → main의 App → 위의 모든 것
 | `clipboard.rs` | 캡처와 공유 주소를 클립보드에 넣기 |
 | `share.rs` | 화면 공유. 바뀐 부분만 JPEG로 보내는 HTTP 서버. 브라우저에서 보는 페이지는 `share.html` |
 | `pages.rs` | PDF 쪽마다 판서를 바꾸고 저장하기 |
+| `documents.rs` | 옮기거나 이름을 바꾼 PDF를 내용으로 알아보고 판서와 짝짓기 |
 | `pdf.rs` | PDF 뷰어(Windows) |
 | `pdf_mac.rs` | PDF 뷰어(macOS) |
 | `config.rs` | 설정 파일 읽고 쓰기 |

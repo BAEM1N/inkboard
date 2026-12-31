@@ -284,7 +284,7 @@ unsafe fn open_path(path: &str) {
     if abs == u.path && !failed { return; }
     u.serial += 1;
     u.path = abs.clone();
-    u.doc_id = pages::document(&abs);
+    u.doc_id = documents::open(null_mut(), &abs);
     u.count = 0;
     u.shown = None;
     u.cur = pages::last_page(&abs);

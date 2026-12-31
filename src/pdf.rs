@@ -305,10 +305,12 @@ fn remember() {
 
 fn open_path(path: &str) {
     remember();
+    let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.display().to_string());
+    // 묻는 창이 떠 있는 동안에도 보던 문서를 그려야 하므로, 답을 받은 뒤에 바꾼다
+    let doc_id = documents::open(ui().hwnd, &path);
     let u = ui();
     u.gen = u.sh.lock().unwrap().reset();
-    u.path = std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.display().to_string());
-    u.doc_id = pages::document(&u.path);
+    (u.path, u.doc_id) = (path, doc_id);
     u.cur = pages::last_page(&u.path);
     u.count = 0;
     u.shown = None;

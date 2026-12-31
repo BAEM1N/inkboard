@@ -5,20 +5,18 @@ use std::{fs, io, path::PathBuf, rc::Rc, time::Instant};
 
 type Ink = Vec<Rc<Shape>>;
 
-/// 문서 번호. 앱을 새로 깔아도 같아야 하므로 FNV-1a로 만든다. 파일을 옮기면 새 문서로 본다.
-pub fn document(path: &str) -> usize {
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
-    let hash = path.to_string_lossy().to_lowercase().bytes()
-        .fold(0xcbf29ce484222325u64, |n, b| (n ^ b as u64).wrapping_mul(1099511628211));
-    hash as usize | 1
-}
-
 /// 화면에 보이는 PDF 쪽과 그 자리 (판서 화면의 왼쪽 위 기준 픽셀)
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct View { pub id: usize, pub page: usize, pub x: i32, pub y: i32, pub w: i32 }
 
 /// 문서 하나의 판서를 쪽마다 한 파일씩 두는 폴더
-fn folder(id: usize) -> PathBuf { config::dir().join("notes").join(format!("{id:016x}")) }
+pub fn folder(id: usize) -> PathBuf { config::dir().join("notes").join(format!("{id:016x}")) }
+
+/// 그 문서에 쓴 판서가 있는지. 다 지운 쪽만 남은 문서는 없는 것으로 친다. 읽지 못한 파일은 있는 것으로 본다
+pub fn has_ink(id: usize) -> bool {
+    let written = |path: PathBuf| fs::read_to_string(path).map_or(true, |s| !s.contains(r#""shapes":[]"#));
+    fs::read_dir(folder(id)).is_ok_and(|files| files.flatten().any(|f| f.path().extension().is_some_and(|e| e == "json") && written(f.path())))
+}
 
 impl View {
     fn path(self) -> PathBuf { folder(self.id).join(format!("{}.json", self.page)) }
@@ -118,6 +116,11 @@ pub fn last_page(path: &str) -> u32 {
     let list = config::read(SEEN).unwrap_or_default();
     let page = list.lines().filter_map(|l| l.rsplit_once('\t')).find(|(p, _)| p.eq_ignore_ascii_case(path));
     page.and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
+}
+
+/// 마지막으로 본 쪽을 적어 둔 파일들
+pub fn seen_files() -> Vec<String> {
+    config::read(SEEN).unwrap_or_default().lines().filter_map(|l| Some(l.rsplit_once('\t')?.0.into())).collect()
 }
 
 /// 최근 200개 파일만 남긴다.

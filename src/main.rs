@@ -28,6 +28,7 @@ mod config;
 mod correct;
 mod diag;
 mod dialogs;
+mod documents;
 mod export;
 mod hotkeys;
 mod icons;
