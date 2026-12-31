@@ -9,12 +9,14 @@
 <p align="center">
   <a href="https://github.com/BAEM1N/inkboard/releases/latest">다운로드</a> ·
   <a href="docs/Home.md">사용 설명서</a> ·
+  <a href="docs/기능-데모.md">기능 데모</a> ·
   <a href="docs/단축키.md">단축키</a> ·
-  <a href="docs/변경-사항.md">변경 사항</a>
+  <a href="docs/변경-사항.md">변경 사항</a> ·
+  <a href="docs/Demo-in-English.md">English demo</a>
 </p>
 
 <p align="center">
-  <img src="docs/inkboard-example.gif" alt="직각삼각형을 그리고 빗변의 길이를 구하는 판서 과정">
+  <a href="docs/기능-데모.md"><img src="docs/demo/inkboard-demo-ko.gif" alt="RAG와 Agent 강의에서 Inkboard 기능을 차례로 쓰는 데모"></a>
 </p>
 
 ## 할 수 있는 일

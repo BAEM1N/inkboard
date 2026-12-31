@@ -1,0 +1,19 @@
+<!doctype html><html lang="[[ko|en]]"><meta charset="utf-8"><style>
+@page{size:1280px 720px;margin:0}*{box-sizing:border-box}body{margin:0;font-family:"IBM Plex Sans KR","Malgun Gothic",sans-serif;color:#1d2433}
+section{width:1280px;height:720px;padding:52px 80px;page-break-after:always;position:relative;overflow:hidden}
+h1{font-size:44px;line-height:1.3;margin:0}.s{color:#5a6478;font-size:24px;margin:4px 0 0}
+.n{position:absolute;right:80px;bottom:30px;color:#8791a5;font-size:20px}svg{position:absolute;left:0;top:0}
+svg text{font-size:26px;fill:#1d2433;text-anchor:middle;font-weight:600}rect{fill:#eef2fb;stroke:#1C3C83;stroke-width:3}.l{stroke:#1C3C83;stroke-width:3;fill:none;marker-end:url(#a)}
+table{position:absolute;border-collapse:collapse;font-size:23px}td,th{height:46px;text-align:left;border-bottom:1px solid #d5dbe8;padding:0 10px;font-weight:400}th{color:#5a6478;font-size:20px}
+</style>
+<section><h1>[[RAG: 문서를 찾아서 답하기|RAG: find documents, then answer]]</h1><p class="s">[[질문과 가까운 문서 조각을 찾아 모델에 함께 넣는다|Retrieve the chunks closest to the question and give them to the model]]</p>
+<svg width="1280" height="720"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1C3C83"/></marker></defs>
+<rect x="80" y="230" width="180" height="84"/><rect x="315" y="230" width="180" height="84"/><rect x="550" y="230" width="180" height="84"/><rect x="785" y="230" width="180" height="84"/><rect x="1020" y="230" width="180" height="84"/><rect x="315" y="470" width="180" height="84"/>
+<text x="170" y="281">[[질문|Question]]</text><text x="405" y="281">[[검색|Retrieval]]</text><text x="640" y="281">[[문맥 구성|Context]]</text><text x="875" y="281">[[LLM 생성|LLM]]</text><text x="1110" y="281">[[답변|Answer]]</text><text x="405" y="521">[[벡터 DB|Vector DB]]</text>
+<path class="l" d="M262 272H311"/><path class="l" d="M497 272H546"/><path class="l" d="M732 272H781"/><path class="l" d="M967 272H1016"/><path class="l" style="marker-start:url(#a)" d="M405 319V465"/></svg>
+<table style="left:600px;top:420px;width:460px"><tr><th>[[찾은 문서 조각|Retrieved chunk]]<th style="width:110px">[[유사도|Score]]<tr><td>[[취업규칙 제15조 연차|Leave policy, Article 15]]<td>0.82<tr><td>[[휴가 신청 방법|How to request leave]]<td>0.74<tr><td>[[구내식당 이용 안내|Cafeteria guide]]<td>0.31</table><div class="n">1</div></section>
+<section style="page-break-after:auto"><h1>[[Agent: 도구를 쓰며 일하기|Agents: getting work done with tools]]</h1><p class="s">[[계획하고, 실행하고, 결과를 보고 다음 행동을 정한다|Plan, act, look at the result, then decide what to do next]]</p>
+<svg width="1280" height="720"><rect x="80" y="230" width="180" height="84"/><rect x="315" y="230" width="180" height="84"/><rect x="550" y="230" width="180" height="84"/><rect x="785" y="230" width="180" height="84"/><rect x="1020" y="230" width="180" height="84"/>
+<text x="170" y="281">[[목표|Goal]]</text><text x="405" y="281">[[계획|Plan]]</text><text x="640" y="281">[[도구 호출|Tool call]]</text><text x="875" y="281">[[관찰|Observe]]</text><text x="1110" y="281">[[답변|Answer]]</text>
+<path class="l" d="M262 272H311"/><path class="l" d="M497 272H546"/><path class="l" d="M732 272H781"/><path class="l" d="M967 272H1016"/></svg>
+<table style="left:80px;top:460px;width:760px"><tr><td style="width:150px">[[목표|Goal]]<td>[[금요일 회의 시간을 잡아 줘|Book a meeting for Friday]]<tr><td>[[계획|Plan]]<td>[[참석자 일정부터 확인한다|Check everyone's calendar first]]<tr><td>[[도구 호출|Tool call]]<td style="font-family:Consolas,monospace">calendar.search("[[금요일|Friday]]")<tr><td>[[관찰|Observe]]<td>[[오후 2시에 모두 비어 있다|Everyone is free at 2 pm]]</table><div class="n">2</div></section></html>
